@@ -6,6 +6,7 @@ import android.content.Intent
 import com.example.investassistant.ui.memo.ReviewScheduler
 import com.example.investassistant.ui.memo.data.MemoSPUtils
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -25,6 +26,10 @@ class ReminderReceiver : BroadcastReceiver() {
                 MemoSPUtils.saveSettings(
                     settings.copy(lastNotifiedDate = todayString())
                 )
+            }
+            // 每月 1 号：额外提醒复核情境标签（与复习队列无关）
+            if (Calendar.getInstance().get(Calendar.DAY_OF_MONTH) == 1) {
+                ReviewNotifier.showSituationCheckNotification(context)
             }
         }
         // 重排下一次（明天同一时刻）

@@ -104,7 +104,10 @@ fun MemoEditSheet(
 
             if (type == MemoType.DOCTRINE) {
                 Text("回顾周期", fontSize = 13.sp, color = Color.Gray)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     DoctrinePeriod.entries.forEach { p ->
                         FilterChip(
                             selected = period == p,

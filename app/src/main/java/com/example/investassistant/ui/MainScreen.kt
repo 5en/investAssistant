@@ -45,11 +45,14 @@ private val mainTabs = listOf(
  * 0 = 备忘（默认），1 = 投资（原有功能），2 = 设置
  *
  * @param openReviewRequest 通知点击等外部入口请求打开复习流程
+ * @param openMemoRequest 通知点击等外部入口请求切到备忘页（每月情境检查）
  */
 @Composable
 fun MainScreen(
     openReviewRequest: Boolean = false,
-    onReviewRequestHandled: () -> Unit = {}
+    onReviewRequestHandled: () -> Unit = {},
+    openMemoRequest: Boolean = false,
+    onMemoRequestHandled: () -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val memoViewModel: MemoViewModel = viewModel()
@@ -60,6 +63,13 @@ fun MainScreen(
             selectedTab = 0
             requestReview = true
             onReviewRequestHandled()
+        }
+    }
+
+    LaunchedEffect(openMemoRequest) {
+        if (openMemoRequest) {
+            selectedTab = 0
+            onMemoRequestHandled()
         }
     }
 

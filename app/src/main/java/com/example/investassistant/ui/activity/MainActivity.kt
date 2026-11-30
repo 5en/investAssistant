@@ -21,10 +21,15 @@ class MainActivity : ComponentActivity() {
     /** 通知点击等外部入口的"打开复习"请求 */
     private val openReviewRequest = mutableStateOf(false)
 
+    /** 通知点击等外部入口的"打开备忘页"请求（每月情境检查通知） */
+    private val openMemoRequest = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         openReviewRequest.value =
             intent?.getBooleanExtra(ReviewNotifier.EXTRA_OPEN_REVIEW, false) == true
+        openMemoRequest.value =
+            intent?.getBooleanExtra(ReviewNotifier.EXTRA_OPEN_MEMO, false) == true
         setContent {
             MaterialTheme {
                 Surface(
@@ -33,7 +38,9 @@ class MainActivity : ComponentActivity() {
                 ) {
                     MainScreen(
                         openReviewRequest = openReviewRequest.value,
-                        onReviewRequestHandled = { openReviewRequest.value = false }
+                        onReviewRequestHandled = { openReviewRequest.value = false },
+                        openMemoRequest = openMemoRequest.value,
+                        onMemoRequestHandled = { openMemoRequest.value = false }
                     )
                 }
             }
@@ -45,6 +52,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra(ReviewNotifier.EXTRA_OPEN_REVIEW, false)) {
             openReviewRequest.value = true
+        }
+        if (intent.getBooleanExtra(ReviewNotifier.EXTRA_OPEN_MEMO, false)) {
+            openMemoRequest.value = true
         }
     }
 }

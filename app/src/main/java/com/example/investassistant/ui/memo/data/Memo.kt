@@ -7,6 +7,7 @@ enum class MemoType { NORMAL, DOCTRINE }
 
 /** 教条回顾周期 */
 enum class DoctrinePeriod(val days: Int, val label: String) {
+    MONTH(30, "每月"),
     QUARTER(90, "每季度"),
     HALF_YEAR(182, "每半年"),
     YEAR(365, "每年")
@@ -26,7 +27,7 @@ data class Tag(
 )
 
 /** 预置情境标签名称（首次使用时初始化） */
-val PRESET_TAG_NAMES = listOf("低估值", "降息", "恐慌", "牛市贪婪")
+val PRESET_TAG_NAMES = listOf("低估值", "降息", "加息", "恐慌", "流动性危机", "牛市贪婪")
 
 /** 备忘条目 */
 data class Memo(
