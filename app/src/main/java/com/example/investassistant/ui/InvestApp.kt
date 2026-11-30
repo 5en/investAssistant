@@ -1,6 +1,7 @@
 package com.example.investassistant.ui
 
 import android.app.Application
+import com.example.investassistant.ui.memo.data.MemoSPUtils
 import com.example.investassistant.ui.utils.SPUtils
 
 /**
@@ -10,5 +11,6 @@ class InvestApp : Application() {
     override fun onCreate() {
         super.onCreate()
         SPUtils.init(this) // 全局初始化SP
+        MemoSPUtils.init(this) // 备忘模块SP
     }
 }

@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.sp
 // 顶部导航栏
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InvestmentTopBar(navigationCallback:()->Unit) {
+fun InvestmentTopBar(navigationCallback: () -> Unit, showBackIcon: Boolean = true) {
     TopAppBar(
         title = {
             Column(verticalArrangement = Arrangement.Center) {
@@ -61,8 +61,10 @@ fun InvestmentTopBar(navigationCallback:()->Unit) {
             }
         },
         navigationIcon = {
-            IconButton(onClick = { navigationCallback() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            if (showBackIcon) {
+                IconButton(onClick = { navigationCallback() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                }
             }
         },
 //        actions = {

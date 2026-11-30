@@ -1,9 +1,13 @@
 package com.example.investassistant.ui.compose
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
@@ -19,14 +23,16 @@ import com.example.investassistant.ui.viewmodel.InvestmentViewModel
 
 @Preview
 @Composable
-fun InvestmentMainScreen(navigationCallback: () -> Unit) {
+fun InvestmentMainScreen(navigationCallback: () -> Unit, showBackButton: Boolean = false) {
     val viewModel: InvestmentViewModel = viewModel()
     val selectedTabIndex = viewModel.selectedTabIndex.collectAsState().value
 
     Scaffold(
         topBar = {
-            InvestmentTopBar({ navigationCallback() }) // 顶部导航栏
-        }
+            InvestmentTopBar({ navigationCallback() }, showBackIcon = showBackButton) // 顶部导航栏
+        },
+        // 状态栏由内层 TopBar 处理；底部导航栏由外层 Scaffold 负责，避免重复消费 inset
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
     ) { innerPadding ->
         // 核心修改：用Column垂直布局包裹Tab栏和页面内容
         // Column占满全屏，先显示Tab栏，再显示页面内容
