@@ -4,18 +4,22 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -33,7 +37,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,7 +53,9 @@ import com.example.investassistant.ui.theme.BrandGreen
 
 /**
  * 新建 / 编辑备忘全屏页面。
- * 内容输入区占满剩余高度；类型与情境标签压缩为单行/横滑，避免挤占内容区。
+ * 内容按 Markdown 语法书写，顶栏「预览 / 编辑」切换格式渲染效果；
+ * 正在输入内容且软键盘弹起时，自动隐藏标题/类型/标签等控件，只保留顶栏与内容区，
+ * 收起键盘后恢复完整布局。
  * 未保存时按返回（含系统返回键）会弹确认，防止手滑丢失正在编辑的内容。
  */
 @Composable
@@ -64,6 +74,16 @@ fun MemoEditScreen(
     var selectedTagIds by remember { mutableStateOf(memo?.tagIds?.toSet() ?: emptySet()) }
     var showDiscard by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    // 软键盘弹起且正在编辑内容时，收起其余控件，只保留顶栏 + 内容区
+    val density = LocalDensity.current
+    var contentFocused by remember { mutableStateOf(false) }
+    val contentOnly = WindowInsets.ime.getBottom(density) > 0 && contentFocused
+
+    // Markdown 预览模式：渲染格式排版，隐藏编辑控件
+    var previewMode by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
 
     val initialTagIds = remember { memo?.tagIds?.toSet() ?: emptySet() }
     val dirty = title.trim() != (memo?.title ?: "").trim() ||
@@ -99,7 +119,7 @@ fun MemoEditScreen(
             .statusBarsPadding()
             .imePadding()
     ) {
-        // 顶栏：返回 / 标题 / 删除 / 保存
+        // 顶栏：返回 / 标题 / 预览切换 / 删除 / 保存
         Row(
             Modifier
                 .fillMaxWidth()
@@ -129,6 +149,23 @@ fun MemoEditScreen(
                 }
             }
             TextButton(
+                onClick = {
+                    if (!previewMode) {
+                        // 进入预览前收起键盘，避免紧凑布局残留
+                        keyboard?.hide()
+                        focusManager.clearFocus()
+                        contentFocused = false
+                    }
+                    previewMode = !previewMode
+                }
+            ) {
+                Text(
+                    if (previewMode) "编辑" else "预览",
+                    fontSize = 15.sp,
+                    color = Color(0xFF666666)
+                )
+            }
+            TextButton(
                 enabled = title.isNotBlank() || content.isNotBlank(),
                 onClick = { save() }
             ) {
@@ -142,92 +179,118 @@ fun MemoEditScreen(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 12.dp)
         ) {
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("标题（可选，默认取内容前 15 字）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = type == MemoType.NORMAL,
-                    onClick = { type = MemoType.NORMAL },
-                    label = { Text("普通备忘") }
-                )
-                FilterChip(
-                    selected = type == MemoType.DOCTRINE,
-                    onClick = { type = MemoType.DOCTRINE },
-                    label = { Text("长期教条") }
-                )
-            }
-            if (type == MemoType.DOCTRINE) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    DoctrinePeriod.entries.forEach { p ->
-                        FilterChip(
-                            selected = period == p,
-                            onClick = { period = p },
-                            label = { Text(p.label) }
-                        )
+            if (previewMode) {
+                // Markdown 预览：只读渲染
+                if (content.isBlank()) {
+                    Box(
+                        Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("内容为空，切回「编辑」输入", fontSize = 13.sp, color = Color.Gray)
+                    }
+                } else {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp)
+                    ) {
+                        MarkdownBody(text = content)
                     }
                 }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            // 内容区占满剩余高度，长文本在框内滑动，不再被类型/标签挤压
-            OutlinedTextField(
-                value = content,
-                onValueChange = { content = it },
-                label = { Text("内容") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            )
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "情境标签（可多选，点亮的情境会每日轮播相关条目）",
-                fontSize = 11.sp,
-                color = Color.Gray
-            )
-            if (tags.isEmpty()) {
-                Text(
-                    "暂无标签，可在「设置」中添加",
-                    fontSize = 12.sp,
-                    color = Color.Gray,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
             } else {
-                LazyRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(tags, key = { it.id }) { tag ->
+                if (!contentOnly) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("标题（可选，默认取内容前 15 字）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
-                            selected = tag.id in selectedTagIds,
-                            onClick = {
-                                selectedTagIds = if (tag.id in selectedTagIds) {
-                                    selectedTagIds - tag.id
-                                } else {
-                                    selectedTagIds + tag.id
-                                }
-                            },
-                            label = { Text(tag.name) }
+                            selected = type == MemoType.NORMAL,
+                            onClick = { type = MemoType.NORMAL },
+                            label = { Text("普通备忘") }
+                        )
+                        FilterChip(
+                            selected = type == MemoType.DOCTRINE,
+                            onClick = { type = MemoType.DOCTRINE },
+                            label = { Text("长期教条") }
                         )
                     }
-                }
-            }
+                    if (type == MemoType.DOCTRINE) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            DoctrinePeriod.entries.forEach { p ->
+                                FilterChip(
+                                    selected = period == p,
+                                    onClick = { period = p },
+                                    label = { Text(p.label) }
+                                )
+                            }
+                        }
+                    }
 
-            if (memo != null && memo.graduated) {
-                TextButton(onClick = { onRestart(memo) }) {
-                    Text("重新开始记忆曲线", color = BrandGreen, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                }
+                // 内容区占满剩余高度，长文本在框内滑动，不再被类型/标签挤压
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text("内容（支持 Markdown）") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .onFocusChanged { contentFocused = it.isFocused }
+                )
+
+                if (!contentOnly) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "情境标签（可多选，点亮的情境会每日轮播相关条目）",
+                        fontSize = 11.sp,
+                        color = Color.Gray
+                    )
+                    if (tags.isEmpty()) {
+                        Text(
+                            "暂无标签，可在「设置」中添加",
+                            fontSize = 12.sp,
+                            color = Color.Gray,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    } else {
+                        LazyRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(tags, key = { it.id }) { tag ->
+                                FilterChip(
+                                    selected = tag.id in selectedTagIds,
+                                    onClick = {
+                                        selectedTagIds = if (tag.id in selectedTagIds) {
+                                            selectedTagIds - tag.id
+                                        } else {
+                                            selectedTagIds + tag.id
+                                        }
+                                    },
+                                    label = { Text(tag.name) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (memo != null && memo.graduated) {
+                        TextButton(onClick = { onRestart(memo) }) {
+                            Text("重新开始记忆曲线", color = BrandGreen, fontSize = 13.sp)
+                        }
+                    }
                 }
             }
         }

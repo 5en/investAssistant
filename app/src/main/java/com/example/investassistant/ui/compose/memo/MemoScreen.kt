@@ -342,9 +342,10 @@ private fun MemoCard(
                     color = if (memo.graduated || !memo.enabled) Color.Gray else BrandGreen
                 )
             }
-            if (memo.content.isNotBlank()) {
+            val preview = markdownToPlain(memo.content)
+            if (preview.isNotBlank()) {
                 Text(
-                    memo.content,
+                    preview,
                     fontSize = 13.sp,
                     color = Color(0xFF666666),
                     maxLines = 2,

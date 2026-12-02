@@ -155,12 +155,16 @@ fun ReviewScreen(
                                 .weight(1f)
                                 .verticalScroll(rememberScrollState())
                         ) {
-                            Text(
-                                memo.content.ifBlank { "（无内容）" },
-                                fontSize = 15.sp,
-                                lineHeight = 24.sp,
-                                color = Color(0xFF444444)
-                            )
+                            if (memo.content.isBlank()) {
+                                Text(
+                                    "（无内容）",
+                                    fontSize = 15.sp,
+                                    lineHeight = 24.sp,
+                                    color = Color(0xFF444444)
+                                )
+                            } else {
+                                MarkdownBody(text = memo.content)
+                            }
                         }
                     } else {
                         Spacer(Modifier.weight(1f))
