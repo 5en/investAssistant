@@ -52,6 +52,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.example.investassistant.ui.activity.MemoEditActivity
 import com.example.investassistant.ui.memo.MemoViewModel
 import com.example.investassistant.ui.memo.data.DoctrinePeriod
 import com.example.investassistant.ui.memo.data.Memo
@@ -73,10 +75,21 @@ fun MemoScreen(
     onOpenReviewConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    var showEditor by remember { mutableStateOf(false) }
-    var editingMemo by remember { mutableStateOf<Memo?>(null) }
     var reviewQueue by remember { mutableStateOf<List<Memo>?>(null) }
     var showPermissionTip by remember { mutableStateOf(false) }
+
+    fun openEditor(memo: Memo?) {
+        val intent = Intent(context, MemoEditActivity::class.java).apply {
+            if (memo != null) putExtra(MemoEditActivity.EXTRA_MEMO_ID, memo.id)
+        }
+        context.startActivity(intent)
+    }
+
+    // 从编辑页返回 / 回到前台时，重新加载本地数据，保持列表最新
+    LifecycleResumeEffect(Unit) {
+        viewModel.reload()
+        onPauseOrDispose { }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -276,10 +289,7 @@ fun MemoScreen(
                             tagNames = memo.tagIds.mapNotNull { id ->
                                 viewModel.tags.find { it.id == id }?.name
                             },
-                            onClick = {
-                                editingMemo = memo
-                                showEditor = true
-                            }
+                            onClick = { openEditor(memo) }
                         )
                     }
                 }
@@ -287,10 +297,7 @@ fun MemoScreen(
         }
 
         FloatingActionButton(
-            onClick = {
-                editingMemo = null
-                showEditor = true
-            },
+            onClick = { openEditor(null) },
             containerColor = BrandGreen,
             contentColor = Color.White,
             modifier = Modifier
@@ -299,26 +306,6 @@ fun MemoScreen(
         ) {
             Icon(Icons.Filled.Add, contentDescription = "新建备忘")
         }
-    }
-
-    if (showEditor) {
-        MemoEditSheet(
-            memo = editingMemo,
-            tags = viewModel.tags,
-            onDismiss = { showEditor = false },
-            onSave = { memo ->
-                if (editingMemo == null) viewModel.addMemo(memo) else viewModel.updateMemo(memo)
-                showEditor = false
-            },
-            onDelete = { memo ->
-                viewModel.deleteMemo(memo.id)
-                showEditor = false
-            },
-            onRestart = { memo ->
-                viewModel.restartMemo(memo)
-                showEditor = false
-            }
-        )
     }
 }
 
@@ -369,8 +356,18 @@ private fun MemoCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TypeBadge(memo)
-                tagNames.forEach { name ->
-                    Text("#$name", fontSize = 11.sp, color = Color(0xFF999999))
+                if (tagNames.isNotEmpty()) {
+                    // 最多展示 3 个标签，其余折叠为 +N，超出省略，避免挤压错位
+                    val shown = tagNames.take(3).joinToString(" ") { "#$it" }
+                    val extra = tagNames.size - 3
+                    Text(
+                        text = if (extra > 0) "$shown +$extra" else shown,
+                        fontSize = 11.sp,
+                        color = Color(0xFF999999),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                 }
             }
         }

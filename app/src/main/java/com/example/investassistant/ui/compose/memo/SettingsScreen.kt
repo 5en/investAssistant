@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.investassistant.ui.memo.MemoViewModel
 import com.example.investassistant.ui.memo.data.Tag
 import com.example.investassistant.ui.memo.notif.ReviewNotifier
@@ -73,9 +74,15 @@ fun SettingsScreen(viewModel: MemoViewModel) {
                 .canScheduleExactAlarms()
         } else true
     }
-    val batteryExempt = remember {
+    fun isBatteryExempt(): Boolean =
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
             .isIgnoringBatteryOptimizations(context.packageName)
+
+    // 从系统设置返回前台时重新检测，避免 remember 缓存导致状态不刷新
+    var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
+    LifecycleResumeEffect(Unit) {
+        batteryExempt = isBatteryExempt()
+        onPauseOrDispose { }
     }
 
     var showAddTag by remember { mutableStateOf(false) }
@@ -208,10 +215,18 @@ fun SettingsScreen(viewModel: MemoViewModel) {
                 }
             ) { StatusDot(exactAlarmGranted) }
             SettingsRow(
-                title = "后台运行白名单",
-                subtitle = if (batteryExempt) "已加入" else "开启后可减少提醒被系统拦截",
+                title = "电池优化豁免",
+                subtitle = if (batteryExempt) "已豁免，提醒可按时送达" else "未豁免，提醒可能被系统延迟",
                 onClick = {
-                    openSettingsIntent(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    // 优先直接弹系统豁免对话框（点允许后进入 AOSP 白名单，状态即时变绿）
+                    val requestIntent = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                    val launched = runCatching { context.startActivity(requestIntent) }.isSuccess
+                    if (!launched) {
+                        openSettingsIntent(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
                 }
             ) { StatusDot(batteryExempt) }
         }

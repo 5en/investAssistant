@@ -22,10 +22,13 @@ class ReminderReceiver : BroadcastReceiver() {
                 limit = settings.dailyLimit
             )
             if (queue.isNotEmpty()) {
-                ReviewNotifier.showReviewNotification(context, queue.size)
-                MemoSPUtils.saveSettings(
-                    settings.copy(lastNotifiedDate = todayString())
-                )
+                // 只有通知真正发出才记录已提醒日期，否则当天启动补偿还能补发
+                val posted = ReviewNotifier.showReviewNotification(context, queue.size)
+                if (posted) {
+                    MemoSPUtils.saveSettings(
+                        settings.copy(lastNotifiedDate = todayString())
+                    )
+                }
             }
             // 每月 1 号：额外提醒复核情境标签（与复习队列无关）
             if (Calendar.getInstance().get(Calendar.DAY_OF_MONTH) == 1) {

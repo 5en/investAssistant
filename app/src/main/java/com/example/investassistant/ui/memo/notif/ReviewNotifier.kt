@@ -45,9 +45,9 @@ object ReviewNotifier {
     fun canNotify(context: Context): Boolean =
         NotificationManagerCompat.from(context).areNotificationsEnabled()
 
-    /** 发送每日汇总通知，点击进入复习流程 */
-    fun showReviewNotification(context: Context, count: Int) {
-        if (!canNotify(context)) return
+    /** 发送每日汇总通知，点击进入复习流程。返回是否真正发出（用于决定是否记录已提醒日期） */
+    fun showReviewNotification(context: Context, count: Int): Boolean {
+        if (!canNotify(context)) return false
         ensureChannel(context)
         val intent = Intent(context, MainActivity::class.java).apply {
             putExtra(EXTRA_OPEN_REVIEW, true)
@@ -67,9 +67,9 @@ object ReviewNotifier {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
-        runCatching {
+        return runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
-        }
+        }.isSuccess
     }
 
     /** 每月情境检查提醒：引导复核当前市场情境标签，点击直达备忘页的情境开关 */

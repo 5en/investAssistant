@@ -1,0 +1,269 @@
+package com.example.investassistant.ui.compose.memo
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.investassistant.ui.memo.data.DoctrinePeriod
+import com.example.investassistant.ui.memo.data.Memo
+import com.example.investassistant.ui.memo.data.MemoType
+import com.example.investassistant.ui.memo.data.Tag
+import com.example.investassistant.ui.theme.BrandGreen
+
+/**
+ * 新建 / 编辑备忘全屏页面。
+ * 内容输入区占满剩余高度；类型与情境标签压缩为单行/横滑，避免挤占内容区。
+ * 未保存时按返回（含系统返回键）会弹确认，防止手滑丢失正在编辑的内容。
+ */
+@Composable
+fun MemoEditScreen(
+    memo: Memo?,
+    tags: List<Tag>,
+    onClose: () -> Unit,
+    onSave: (Memo) -> Unit,
+    onDelete: (Memo) -> Unit,
+    onRestart: (Memo) -> Unit
+) {
+    var title by remember { mutableStateOf(memo?.title ?: "") }
+    var content by remember { mutableStateOf(memo?.content ?: "") }
+    var type by remember { mutableStateOf(memo?.type ?: MemoType.NORMAL) }
+    var period by remember { mutableStateOf(memo?.doctrinePeriod ?: DoctrinePeriod.QUARTER) }
+    var selectedTagIds by remember { mutableStateOf(memo?.tagIds?.toSet() ?: emptySet()) }
+    var showDiscard by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    val initialTagIds = remember { memo?.tagIds?.toSet() ?: emptySet() }
+    val dirty = title.trim() != (memo?.title ?: "").trim() ||
+        content.trim() != (memo?.content ?: "").trim() ||
+        type != (memo?.type ?: MemoType.NORMAL) ||
+        period != (memo?.doctrinePeriod ?: DoctrinePeriod.QUARTER) ||
+        selectedTagIds != initialTagIds
+
+    fun requestClose() {
+        if (dirty) showDiscard = true else onClose()
+    }
+
+    fun save() {
+        val base = memo ?: Memo()
+        onSave(
+            base.copy(
+                title = title.trim().ifEmpty { content.trim().take(15) },
+                content = content.trim(),
+                type = type,
+                tagIds = selectedTagIds.toList(),
+                doctrinePeriod = if (type == MemoType.DOCTRINE) period else null,
+                enabled = true
+            )
+        )
+    }
+
+    BackHandler { requestClose() }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.White)
+            .statusBarsPadding()
+            .imePadding()
+    ) {
+        // 顶栏：返回 / 标题 / 删除 / 保存
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { requestClose() }) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = Color(0xFF333333)
+                )
+            }
+            Text(
+                if (memo == null) "新建备忘" else "编辑备忘",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.weight(1f))
+            if (memo != null) {
+                IconButton(onClick = { showDeleteConfirm = true }) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = "删除",
+                        tint = Color(0xFFD32F2F)
+                    )
+                }
+            }
+            TextButton(
+                enabled = title.isNotBlank() || content.isNotBlank(),
+                onClick = { save() }
+            ) {
+                Text("保存", fontSize = 15.sp, color = BrandGreen)
+            }
+        }
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 12.dp)
+        ) {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("标题（可选，默认取内容前 15 字）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = type == MemoType.NORMAL,
+                    onClick = { type = MemoType.NORMAL },
+                    label = { Text("普通备忘") }
+                )
+                FilterChip(
+                    selected = type == MemoType.DOCTRINE,
+                    onClick = { type = MemoType.DOCTRINE },
+                    label = { Text("长期教条") }
+                )
+            }
+            if (type == MemoType.DOCTRINE) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DoctrinePeriod.entries.forEach { p ->
+                        FilterChip(
+                            selected = period == p,
+                            onClick = { period = p },
+                            label = { Text(p.label) }
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            // 内容区占满剩余高度，长文本在框内滑动，不再被类型/标签挤压
+            OutlinedTextField(
+                value = content,
+                onValueChange = { content = it },
+                label = { Text("内容") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "情境标签（可多选，点亮的情境会每日轮播相关条目）",
+                fontSize = 11.sp,
+                color = Color.Gray
+            )
+            if (tags.isEmpty()) {
+                Text(
+                    "暂无标签，可在「设置」中添加",
+                    fontSize = 12.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            } else {
+                LazyRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(tags, key = { it.id }) { tag ->
+                        FilterChip(
+                            selected = tag.id in selectedTagIds,
+                            onClick = {
+                                selectedTagIds = if (tag.id in selectedTagIds) {
+                                    selectedTagIds - tag.id
+                                } else {
+                                    selectedTagIds + tag.id
+                                }
+                            },
+                            label = { Text(tag.name) }
+                        )
+                    }
+                }
+            }
+
+            if (memo != null && memo.graduated) {
+                TextButton(onClick = { onRestart(memo) }) {
+                    Text("重新开始记忆曲线", color = BrandGreen, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+
+    if (showDiscard) {
+        AlertDialog(
+            onDismissRequest = { showDiscard = false },
+            title = { Text("放弃修改？") },
+            text = { Text("当前编辑的内容尚未保存，返回将丢失") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscard = false
+                    onClose()
+                }) { Text("放弃", color = Color(0xFFD32F2F)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscard = false }) { Text("继续编辑") }
+            }
+        )
+    }
+
+    if (showDeleteConfirm && memo != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("删除这条备忘？") },
+            text = { Text("删除后无法恢复") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    onDelete(memo)
+                }) { Text("删除", color = Color(0xFFD32F2F)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+}

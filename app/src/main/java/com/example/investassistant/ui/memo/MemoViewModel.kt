@@ -173,7 +173,7 @@ class MemoViewModel(application: Application) : AndroidViewModel(application) {
             if (settings.lastNotifiedDate == today) return
             val queue = todayQueue()
             if (queue.isEmpty()) return
-            ReviewNotifier.showReviewNotification(app, queue.size)
+            if (!ReviewNotifier.showReviewNotification(app, queue.size)) return
             val updated = settings.copy(lastNotifiedDate = today)
             settings = updated
             MemoSPUtils.saveSettings(updated)
