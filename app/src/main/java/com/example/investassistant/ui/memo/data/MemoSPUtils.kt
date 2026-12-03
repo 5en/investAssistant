@@ -17,7 +17,11 @@ data class MemoSettings(
     /** 上次发提醒通知的日期 yyyy-MM-dd，用于启动补偿与去重 */
     val lastNotifiedDate: String = "",
     /** 是否已自动请求过通知权限 */
-    val notifPermissionAsked: Boolean = false
+    val notifPermissionAsked: Boolean = false,
+    /** 今日已复习条数所属日期 yyyy-MM-dd（跨天自动归零） */
+    val reviewedDate: String = "",
+    /** 今日已复习条数，配合 dailyLimit 控制每日总量 */
+    val reviewedCount: Int = 0
 )
 
 /** 备份文件结构 */
@@ -90,7 +94,16 @@ object MemoSPUtils {
     fun getSettings(): MemoSettings = runCatching {
         val json = sp.getString(KEY_SETTINGS, "") ?: ""
         if (json.isEmpty()) MemoSettings()
-        else gson.fromJson(json, MemoSettings::class.java)
+        else gson.fromJson(json, MemoSettings::class.java)?.let { s ->
+            // Gson 对新增的非空 String 字段可能给 null，统一修复
+            @Suppress("USELESS_CAST")
+            s.copy(
+                reviewedDate = (s.reviewedDate as String?) ?: "",
+                lastNotifiedDate = (s.lastNotifiedDate as String?) ?: "",
+                dailyLimit = if (s.dailyLimit <= 0) 5 else s.dailyLimit,
+                reviewedCount = s.reviewedCount.coerceAtLeast(0)
+            )
+        }
     }.getOrNull() ?: MemoSettings()
 
     fun saveSettings(settings: MemoSettings) {

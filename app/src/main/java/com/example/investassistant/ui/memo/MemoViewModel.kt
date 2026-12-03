@@ -13,10 +13,7 @@ import com.example.investassistant.ui.memo.data.ReviewResult
 import com.example.investassistant.ui.memo.data.Tag
 import com.example.investassistant.ui.memo.notif.DailyAlarm
 import com.example.investassistant.ui.memo.notif.ReviewNotifier
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
 
 /**
@@ -93,6 +90,19 @@ class MemoViewModel(application: Application) : AndroidViewModel(application) {
         val updated = ReviewScheduler.applyResult(memo, result)
         memos = memos.map { if (it.id == memoId) updated else it }
         persistMemos()
+        recordReviewToday()
+    }
+
+    /** 记录今天已复习条数：达到每日上限后今日队列不再出现新条目 */
+    private fun recordReviewToday() {
+        val today = ReviewScheduler.dateString()
+        val updated = if (settings.reviewedDate == today) {
+            settings.copy(reviewedCount = settings.reviewedCount + 1)
+        } else {
+            settings.copy(reviewedDate = today, reviewedCount = 1)
+        }
+        settings = updated
+        MemoSPUtils.saveSettings(updated)
     }
 
     // ===== 情境标签 =====
@@ -136,7 +146,11 @@ class MemoViewModel(application: Application) : AndroidViewModel(application) {
     // ===== 队列 =====
 
     fun todayQueue(): List<Memo> =
-        ReviewScheduler.buildTodayQueue(memos, activeTagIds, settings.dailyLimit)
+        ReviewScheduler.buildTodayQueue(
+            memos,
+            activeTagIds,
+            ReviewScheduler.remainingQuota(settings)
+        )
 
     // ===== 设置 =====
 
@@ -169,7 +183,7 @@ class MemoViewModel(application: Application) : AndroidViewModel(application) {
             val cal = Calendar.getInstance()
             val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
             if (nowMinutes < settings.reviewHour * 60 + settings.reviewMinute) return
-            val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val today = ReviewScheduler.dateString()
             if (settings.lastNotifiedDate == today) return
             val queue = todayQueue()
             if (queue.isEmpty()) return

@@ -5,10 +5,7 @@ import android.content.Context
 import android.content.Intent
 import com.example.investassistant.ui.memo.ReviewScheduler
 import com.example.investassistant.ui.memo.data.MemoSPUtils
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 /** 每日复习闹钟触发：计算今日队列，有内容则发汇总通知，并重排明天的闹钟 */
 class ReminderReceiver : BroadcastReceiver() {
@@ -19,7 +16,8 @@ class ReminderReceiver : BroadcastReceiver() {
             val queue = ReviewScheduler.buildTodayQueue(
                 memos = MemoSPUtils.getMemos(),
                 activeTagIds = MemoSPUtils.getActiveTagIds(),
-                limit = settings.dailyLimit
+                // 今日剩余额度（每日上限 - 今日已复习），额度用完则不再提醒
+                limit = ReviewScheduler.remainingQuota(settings)
             )
             if (queue.isNotEmpty()) {
                 // 只有通知真正发出才记录已提醒日期，否则当天启动补偿还能补发
@@ -39,6 +37,5 @@ class ReminderReceiver : BroadcastReceiver() {
         DailyAlarm.schedule(context)
     }
 
-    private fun todayString(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    private fun todayString(): String = ReviewScheduler.dateString()
 }
