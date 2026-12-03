@@ -14,10 +14,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.investassistant.ui.data.InvestmentRecord
+import com.example.investassistant.ui.theme.InvestColors
 
 
 // RecordInvestmentScreen.kt 中新增弹窗逻辑
@@ -72,7 +72,7 @@ fun RecordResultDialog(
                     onConfirm(profit, resultNoteInput.value)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                colors = ButtonDefaults.buttonColors(containerColor = InvestColors.Accent)
             ) {
                 Text("确认")
             }

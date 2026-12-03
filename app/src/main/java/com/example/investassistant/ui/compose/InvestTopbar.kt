@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.investassistant.ui.theme.InvestColors
 
 
 // 顶部导航栏
@@ -107,7 +108,7 @@ fun InvestmentTabBar() {
             Button(
                 onClick = { selectedTab = index },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isSelected) Color(0xFF2E7D32) else Color.Transparent,
+                    containerColor = if (isSelected) InvestColors.Accent else Color.Transparent,
                     contentColor = if (isSelected) Color.White else Color.Gray
                 ),
                 shape = RoundedCornerShape(6.dp),
@@ -152,8 +153,8 @@ fun InvestmentForm() {
                     valueRange = 1000f..100000f,
                     steps = 30, // 100000-1000=99000，每10000一步
                     colors = SliderDefaults.colors(
-                        activeTrackColor = Color(0xFF2E7D32),
-                        thumbColor = Color(0xFF2E7D32)
+                        activeTrackColor = InvestColors.Accent,
+                        thumbColor = InvestColors.Accent
                     ),
                     modifier = Modifier.weight(1f)
                 )
@@ -162,7 +163,7 @@ fun InvestmentForm() {
             Text(
                 text = "¥${investmentAmount.toInt()}",
                 fontSize = 16.sp,
-                color = Color(0xFF2E7D32),
+                color = InvestColors.Accent,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
@@ -182,8 +183,8 @@ fun InvestmentForm() {
                     onValueChange = { confidenceLevel = it },
                     valueRange = 0f..100f,
                     colors = SliderDefaults.colors(
-                        activeTrackColor = Color(0xFF2E7D32),
-                        thumbColor = Color(0xFF2E7D32)
+                        activeTrackColor = InvestColors.Accent,
+                        thumbColor = InvestColors.Accent
                     ),
                     modifier = Modifier.weight(1f)
                 )
@@ -192,7 +193,7 @@ fun InvestmentForm() {
             Text(
                 text = "${confidenceLevel.toInt()}%",
                 fontSize = 16.sp,
-                color = Color(0xFF2E7D32),
+                color = InvestColors.Accent,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
@@ -234,7 +235,7 @@ fun InvestmentForm() {
                 // 示例：打印日志或弹出Toast
             },
             colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF2E7D32),
+                containerColor = InvestColors.Accent,
                 contentColor = Color.White
             ),
             shape = RoundedCornerShape(8.dp),
