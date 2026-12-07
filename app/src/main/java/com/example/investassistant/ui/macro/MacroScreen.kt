@@ -1,0 +1,440 @@
+package com.example.investassistant.ui.macro
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.investassistant.ui.theme.BrandGreen
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+private const val DAY_MS = 24 * 60 * 60 * 1000L
+
+// 鱼头/机会用红、鱼尾/风险用绿（符合 A 股涨红跌绿习惯），中性灰
+private val BullRed = Color(0xFFD32F2F)
+private val BearGreen = Color(0xFF2E7D32)
+private val NeutralGray = Color(0xFF9E9E9E)
+private val SecondaryOrange = Color(0xFFFB8C00)
+
+private val timeWindows = listOf("1Y" to 365L, "3Y" to 1095L, "5Y" to 1825L, "10Y" to 3650L)
+private val regionTabs = listOf("中国", "美国")
+
+/**
+ * 宏观周期页：中美周期定位（鱼头 / 鱼身 / 鱼尾，鱼身含利率+量价三要素确认）
+ * + 宏观指标图表（每项标注对资产的影响）。
+ */
+@Composable
+fun MacroScreen(viewModel: MacroViewModel = viewModel()) {
+    val state = viewModel.uiState
+    var windowKey by rememberSaveable { mutableStateOf("5Y") }
+    var regionIndex by rememberSaveable { mutableIntStateOf(0) }
+    val windowStart = remember(windowKey) {
+        val days = timeWindows.firstOrNull { it.first == windowKey }?.second ?: 1825L
+        System.currentTimeMillis() - days * DAY_MS
+    }
+    val data = state.data
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+    ) {
+        // 标题栏
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("宏观周期", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    buildStatusText(state),
+                    fontSize = 10.sp,
+                    color = NeutralGray
+                )
+            }
+            if (state.loading || state.refreshing) {
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+            } else {
+                IconButton(onClick = { viewModel.load(force = true) }) {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = "刷新",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            state.error?.let { err ->
+                item {
+                    Text(err, fontSize = 10.sp, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (data == null) {
+                item { TimeWindowSelector(windowKey) { windowKey = it } }
+                item {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 60.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (state.loading) {
+                            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                        } else {
+                            Text("暂无数据，请点击右上角刷新", fontSize = 12.sp, color = NeutralGray)
+                        }
+                    }
+                }
+            } else {
+                // 周期定位（中美 8 信号）
+                item { CycleCard(data) }
+                item { TimeWindowSelector(windowKey) { windowKey = it } }
+                item { OtherDataHeader() }
+                item { RegionSelector(regionIndex) { regionIndex = it } }
+                val region = if (regionIndex == 0) MacroRegion.CN else MacroRegion.US
+                items(data.series.filter { it.region == region }, key = { it.key }) {
+                    IndicatorCard(it, windowStart)
+                }
+                item { Disclaimer() }
+            }
+        }
+    }
+}
+
+private fun buildStatusText(state: MacroUiState): String {
+    val time = if (state.lastUpdated > 0)
+        SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(state.lastUpdated))
+    else "—"
+    return "更新于 $time · 本地缓存 6 小时"
+}
+
+@Composable
+private fun TimeWindowSelector(selected: String, onSelect: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        timeWindows.forEach { (label, _) ->
+            FilterChip(
+                selected = selected == label,
+                onClick = { onSelect(label) },
+                label = { Text(label, fontSize = 12.sp) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun RegionSelector(selected: Int, onSelect: (Int) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        regionTabs.forEachIndexed { index, label ->
+            FilterChip(
+                selected = selected == index,
+                onClick = { onSelect(index) },
+                label = { Text(label, fontSize = 12.sp) }
+            )
+        }
+    }
+}
+
+// ============ 周期定位卡 ============
+
+@Composable
+private fun CycleCard(data: MacroData) {
+    val us = remember(data) { scoreRegion(data, MacroRegion.US) }
+    val cn = remember(data) { scoreRegion(data, MacroRegion.CN) }
+    if (us == null && cn == null) return
+    val usConfirm = remember(data) { confirmBodyPhase(data, MacroRegion.US) }
+    val cnConfirm = remember(data) { confirmBodyPhase(data, MacroRegion.CN) }
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        )
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("周期定位 · 鱼头 / 鱼身 / 鱼尾", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            us?.let { ScoreBlock("美国", it, usConfirm) }
+            if (us != null && cn != null) HorizontalDivider()
+            cn?.let { ScoreBlock("中国", it, cnConfirm) }
+        }
+    }
+}
+
+@Composable
+private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfirm?) {
+    val bodyConfirmed = bodyConfirm?.allConfirmed == true
+    val color = when {
+        bodyConfirmed -> SecondaryOrange
+        score.totalScore >= 1 -> BullRed
+        score.totalScore <= -1 -> BearGreen
+        else -> NeutralGray
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(8.dp))
+            Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
+                Text(
+                    text = if (bodyConfirmed) "鱼身 · 趋势确认"
+                    else "${score.verdict}  ${if (score.totalScore > 0) "+" else ""}${score.totalScore} 分",
+                    color = color,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+            if (bodyConfirmed) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "${score.verdict} ${if (score.totalScore > 0) "+" else ""}${score.totalScore} 分",
+                    fontSize = 10.sp,
+                    color = NeutralGray
+                )
+            }
+        }
+        Text(
+            if (bodyConfirmed) "宽松启动 + 资产量价结构确认共振，鱼身是历史上最值得投资的阶段，可积极布局"
+            else score.advice,
+            fontSize = 11.sp,
+            color = NeutralGray
+        )
+        BodyConfirmSection(bodyConfirm, bodyConfirmed)
+        if (bodyConfirmed && score.totalScore <= -2) {
+            Text(
+                "⚠ 宏观信号与资产量价背离（${score.verdict}），请结合基本面谨慎确认",
+                fontSize = 10.sp,
+                color = BearGreen
+            )
+        }
+        score.checks.forEach { check ->
+            val markColor = when {
+                !check.triggered -> NeutralGray
+                check.score > 0 -> BullRed
+                else -> BearGreen
+            }
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    if (check.triggered) "✓" else "✗",
+                    fontSize = 11.sp,
+                    color = markColor,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.width(6.dp))
+                Column {
+                    Text(
+                        check.label,
+                        fontSize = 12.sp,
+                        color = if (check.triggered) MaterialTheme.colorScheme.onSurface else NeutralGray,
+                        fontWeight = if (check.triggered) FontWeight.Medium else FontWeight.Normal
+                    )
+                    Text(check.detail, fontSize = 10.sp, color = NeutralGray)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BodyConfirmSection(confirm: BodyConfirm?, allConfirmed: Boolean) {
+    if (confirm == null) {
+        Text(
+            "鱼身未确认 · 参考资产数据不足，暂时无法判定（刷新后重试）",
+            fontSize = 10.sp,
+            color = NeutralGray
+        )
+        return
+    }
+    Text(
+        if (allConfirmed) "鱼身已确认 · 参考 ${confirm.assetName}（${confirm.totalCount}/${confirm.totalCount}）"
+        else "鱼身未确认 · 满足 ${confirm.confirmedCount}/${confirm.totalCount} 项条件（参考 ${confirm.assetName}）",
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = if (allConfirmed) SecondaryOrange else MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    confirm.checks.forEach { c ->
+        Row(verticalAlignment = Alignment.Top) {
+            Text(
+                if (c.confirmed) "✓" else "✗",
+                fontSize = 11.sp,
+                color = if (c.confirmed) BullRed else NeutralGray,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.width(6.dp))
+            Column {
+                Text(
+                    c.label,
+                    fontSize = 12.sp,
+                    color = if (c.confirmed) MaterialTheme.colorScheme.onSurface else NeutralGray,
+                    fontWeight = if (c.confirmed) FontWeight.Medium else FontWeight.Normal
+                )
+                Text(c.detail, fontSize = 10.sp, color = NeutralGray)
+            }
+        }
+    }
+    if (!allConfirmed) {
+        Text(
+            "三项条件同时满足才判定进入鱼身阶段",
+            fontSize = 10.sp,
+            color = NeutralGray
+        )
+    }
+    HorizontalDivider()
+}
+
+// ============ 其他数据分区标题 ============
+
+@Composable
+private fun OtherDataHeader() {
+    Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text("其他宏观数据 · 对资产的影响", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "以下指标单独展示趋势及对资产的影响，供交叉验证参考",
+            fontSize = 10.sp,
+            color = NeutralGray
+        )
+    }
+}
+
+// ============ 指标卡 ============
+
+@Composable
+private fun IndicatorCard(series: MacroSeries, windowStart: Long) {
+    val latest = series.points.lastOrNull()
+    val prev = series.points.getOrNull(series.points.size - 2)
+    Card {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(series.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                latest?.let {
+                    Text(
+                        formatValue(it.value, series.decimals) + series.unit,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandGreen
+                    )
+                }
+            }
+            Row(Modifier.padding(top = 2.dp)) {
+                if (latest != null && prev != null) {
+                    val delta = latest.value - prev.value
+                    val arrow = when {
+                        delta > 0.0001f -> "▲"
+                        delta < -0.0001f -> "▼"
+                        else -> "—"
+                    }
+                    Text(
+                        "较上期 $arrow ${formatValue(abs(delta), series.decimals)}",
+                        fontSize = 10.sp,
+                        color = NeutralGray
+                    )
+                    Spacer(Modifier.width(10.dp))
+                }
+                Text("最新 ${latest?.label ?: "—"}", fontSize = 10.sp, color = NeutralGray)
+                series.secondaryPoints?.lastOrNull()?.let { sec ->
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "${series.secondaryLabel ?: ""} ${formatValue(sec.value, series.decimals)}${series.unit}",
+                        fontSize = 10.sp,
+                        color = NeutralGray
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (latest == null) {
+                Text("暂无数据", fontSize = 11.sp, color = NeutralGray)
+            } else {
+                MacroLineChart(
+                    lines = buildList {
+                        add(ChartLine(series.points, BrandGreen))
+                        series.secondaryPoints?.let { add(ChartLine(it, SecondaryOrange)) }
+                    },
+                    windowStart = windowStart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp),
+                    referenceLine = series.referenceLine,
+                    referenceLabel = series.referenceLabel,
+                    stepLine = series.stepLine,
+                    band = series.bandStyle,
+                    decimals = series.decimals,
+                    legend = if (series.secondaryPoints != null) listOf(
+                        (series.primaryLabel ?: "主指标") to BrandGreen,
+                        (series.secondaryLabel ?: "副指标") to SecondaryOrange
+                    ) else null
+                )
+            }
+            series.impact?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "资产影响：$it",
+                    fontSize = 10.sp,
+                    color = NeutralGray,
+                    lineHeight = 14.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Disclaimer() {
+    Text(
+        "数据来源：东方财富公开数据接口（含转载的统计局数据），发布存在滞后；" +
+            "中国城镇调查失业率在部分网络环境可能不可用。" +
+            "信号阈值为经验参考值，本页内容仅供参考，不构成投资建议。",
+        fontSize = 10.sp,
+        color = NeutralGray,
+        lineHeight = 15.sp,
+        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+    )
+}

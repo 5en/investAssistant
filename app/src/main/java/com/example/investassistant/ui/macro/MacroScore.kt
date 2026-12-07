@@ -1,0 +1,225 @@
+package com.example.investassistant.ui.macro
+
+import java.util.Locale
+
+/** 一条周期信号的判定结果 */
+data class SignalCheck(
+    val label: String,
+    val detail: String,
+    val triggered: Boolean,
+    val score: Int
+)
+
+/** 某个地区（美国/中国）的周期定位结果 */
+data class RegionScore(
+    val region: MacroRegion,
+    val totalScore: Int,
+    val verdict: String,
+    val advice: String,
+    val checks: List<SignalCheck>
+)
+
+private const val DAY_MS = 24 * 60 * 60 * 1000L
+
+/** 计算美国/中国的鱼头鱼尾周期得分；数据不足时返回 null */
+fun scoreRegion(data: MacroData, region: MacroRegion): RegionScore? {
+    val checks = when (region) {
+        MacroRegion.US -> usChecks(data)
+        MacroRegion.CN -> cnChecks(data)
+    }
+    if (checks.isEmpty()) return null
+    val total = checks.filter { it.triggered }.sumOf { it.score }
+    val (verdict, advice) = verdictOf(total)
+    return RegionScore(region, total, verdict, advice, checks)
+}
+
+private fun MacroData.seriesOf(key: String): MacroSeries? = series.firstOrNull { it.key == key }
+
+/** 取 months 个月之前的最近一个数据点（无则取首点） */
+private fun List<MacroPoint>.pointMonthsAgo(months: Int): MacroPoint? {
+    if (isEmpty()) return null
+    val target = last().time - months * 30L * DAY_MS
+    return lastOrNull { it.time <= target } ?: firstOrNull()
+}
+
+private fun pct(v: Float): String = String.format(Locale.US, "%.1f", v)
+private fun pp(v: Float): String = String.format(Locale.US, "%+.1f", v)
+
+private fun usChecks(data: MacroData): List<SignalCheck> {
+    val checks = mutableListOf<SignalCheck>()
+
+    // 1) 政策利率方向（近 6 个月）
+    data.seriesOf("us_fed_rate")?.points?.takeIf { it.size >= 2 }?.let { pts ->
+        val latest = pts.last()
+        val ago6 = pts.pointMonthsAgo(6)
+        if (ago6 != null) {
+            val delta = latest.value - ago6.value
+            checks += SignalCheck(
+                label = "降息周期（近 6 月降 ≥ 25bp）",
+                detail = "近 6 月 ${pp(delta)}pp，当前 ${String.format(Locale.US, "%.2f", latest.value)}%",
+                triggered = delta <= -0.25f,
+                score = 2
+            )
+            checks += SignalCheck(
+                label = "加息周期（近 6 月升 ≥ 25bp）",
+                detail = "近 6 月 ${pp(delta)}pp",
+                triggered = delta >= 0.25f,
+                score = -2
+            )
+        }
+    }
+
+    // 2) PMI 位置与方向
+    data.seriesOf("us_pmi")?.points?.takeIf { it.size >= 2 }?.let { pts ->
+        val latest = pts.last().value
+        val rising = pts.last().value > pts[pts.size - 2].value
+        checks += SignalCheck(
+            label = "PMI 收缩回升（<50 且环比上行）",
+            detail = "当前 ${pct(latest)}，环比${if (rising) "回升" else "回落"}",
+            triggered = latest < 50f && rising,
+            score = 2
+        )
+        checks += SignalCheck(
+            label = "PMI 扩张回落（>50 且环比下行）",
+            detail = "当前 ${pct(latest)}，环比${if (rising) "回升" else "回落"}",
+            triggered = latest > 50f && !rising,
+            score = -2
+        )
+    }
+
+    // 3) 失业率：萨姆规则 + 高位企稳
+    data.seriesOf("us_unemployment")?.points?.takeIf { it.size >= 16 }?.let { pts ->
+        val ma3 = mutableListOf<Float>()
+        for (i in 2 until pts.size) {
+            ma3.add((pts[i].value + pts[i - 1].value + pts[i - 2].value) / 3f)
+        }
+        val latestMa = ma3.last()
+        val window = ma3.dropLast(3).takeLast(12)
+        if (window.isNotEmpty()) {
+            val rise = latestMa - window.min()
+            checks += SignalCheck(
+                label = "萨姆规则衰退预警（3 月均值较低点 +0.5pp）",
+                detail = "较 12 月低点 ${pp(rise)}pp",
+                triggered = rise >= 0.5f,
+                score = -2
+            )
+        }
+        val latest = pts.last()
+        val recentMax = pts.filter { it.time >= latest.time - 365 * DAY_MS }.maxOf { it.value }
+        checks += SignalCheck(
+            label = "失业率高位企稳（自高点回落 ≥ 0.3pp）",
+            detail = "当前 ${pct(latest.value)}%，近一年高点 ${pct(recentMax)}%",
+            triggered = recentMax - latest.value >= 0.3f,
+            score = 1
+        )
+    }
+
+    // 4) 通胀约束
+    data.seriesOf("us_cpi")?.points?.lastOrNull()?.let { latest ->
+        checks += SignalCheck(
+            label = "通胀高位（CPI 同比 > 3%）",
+            detail = "最新 CPI 同比 ${pct(latest.value)}%",
+            triggered = latest.value > 3f,
+            score = -1
+        )
+    }
+    return checks
+}
+
+private fun cnChecks(data: MacroData): List<SignalCheck> {
+    val checks = mutableListOf<SignalCheck>()
+
+    // 1) LPR 方向（近 6 个月）
+    data.seriesOf("cn_lpr")?.points?.takeIf { it.size >= 2 }?.let { pts ->
+        val latest = pts.last()
+        val ago6 = pts.pointMonthsAgo(6)
+        if (ago6 != null) {
+            val delta = latest.value - ago6.value
+            checks += SignalCheck(
+                label = "LPR 下调（近 6 月 ≥ 10bp）",
+                detail = "近 6 月 ${pp(delta * 100)}bp，1Y 当前 ${String.format(Locale.US, "%.2f", latest.value)}%",
+                triggered = delta <= -0.10f,
+                score = 2
+            )
+            checks += SignalCheck(
+                label = "LPR 上调（近 6 月 ≥ 10bp）",
+                detail = "近 6 月 ${pp(delta * 100)}bp",
+                triggered = delta >= 0.10f,
+                score = -2
+            )
+        }
+    }
+
+    // 2) 制造业 PMI 位置与方向
+    data.seriesOf("cn_pmi_mfg")?.points?.takeIf { it.size >= 2 }?.let { pts ->
+        val latest = pts.last().value
+        val rising = pts.last().value > pts[pts.size - 2].value
+        checks += SignalCheck(
+            label = "PMI 收缩回升（<50 且环比上行）",
+            detail = "当前 ${pct(latest)}，环比${if (rising) "回升" else "回落"}",
+            triggered = latest < 50f && rising,
+            score = 2
+        )
+        checks += SignalCheck(
+            label = "PMI 扩张回落（>50 且环比下行）",
+            detail = "当前 ${pct(latest)}，环比${if (rising) "回升" else "回落"}",
+            triggered = latest > 50f && !rising,
+            score = -2
+        )
+    }
+
+    // 3) 流动性：M2 同比抬升
+    data.seriesOf("cn_m2")?.points?.takeIf { it.size >= 2 }?.let { pts ->
+        val latest = pts.last()
+        val ago3 = pts.pointMonthsAgo(3)
+        if (ago3 != null) {
+            val delta = latest.value - ago3.value
+            checks += SignalCheck(
+                label = "流动性改善（M2 同比 3 月抬升 ≥ 0.3pp）",
+                detail = "M2 同比 ${pct(latest.value)}%，较 3 月前 ${pp(delta)}pp",
+                triggered = delta >= 0.3f,
+                score = 1
+            )
+        }
+    }
+
+    // 4) 通胀约束
+    data.seriesOf("cn_cpi")?.points?.lastOrNull()?.let { latest ->
+        checks += SignalCheck(
+            label = "通胀高位（CPI 同比 > 3%）",
+            detail = "最新 CPI 同比 ${pct(latest.value)}%",
+            triggered = latest.value > 3f,
+            score = -1
+        )
+    }
+
+    // 5) 就业（数据源可用时才出现，不可用时该条自动隐藏）
+    data.seriesOf("cn_unemployment")?.points?.takeIf { it.size >= 2 }?.let { pts ->
+        val latest = pts.last()
+        val ago6 = pts.pointMonthsAgo(6)
+        if (ago6 != null) {
+            val delta = latest.value - ago6.value
+            checks += SignalCheck(
+                label = "就业改善（失业率近 6 月降 ≥ 0.2pp）",
+                detail = "当前 ${pct(latest.value)}%，近 6 月 ${pp(delta)}pp",
+                triggered = delta <= -0.2f,
+                score = 1
+            )
+            checks += SignalCheck(
+                label = "就业恶化（失业率近 6 月升 ≥ 0.3pp）",
+                detail = "当前 ${pct(latest.value)}%，近 6 月 ${pp(delta)}pp",
+                triggered = delta >= 0.3f,
+                score = -1
+            )
+        }
+    }
+    return checks
+}
+
+private fun verdictOf(score: Int): Pair<String, String> = when {
+    score >= 2 -> "鱼头区域" to "政策与景气底部信号共振，宏观环境偏顺风"
+    score == 1 -> "偏鱼头" to "已出现部分底部信号，可保持积极关注"
+    score == 0 -> "中性" to "多空信号交织，等待方向进一步确认"
+    score == -1 -> "偏鱼尾" to "已出现部分顶部信号，注意控制仓位"
+    else -> "鱼尾风险区" to "景气见顶或紧缩压制，宏观环境偏逆风"
+}

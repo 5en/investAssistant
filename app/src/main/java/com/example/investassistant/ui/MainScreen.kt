@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -29,6 +30,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.investassistant.ui.compose.InvestmentMainScreen
 import com.example.investassistant.ui.compose.memo.MemoScreen
 import com.example.investassistant.ui.compose.memo.SettingsScreen
+import com.example.investassistant.ui.macro.MacroScreen
 import com.example.investassistant.ui.memo.MemoViewModel
 import com.example.investassistant.ui.theme.BrandGreen
 
@@ -37,12 +39,13 @@ private data class MainTab(val label: String, val icon: ImageVector)
 private val mainTabs = listOf(
     MainTab("备忘", Icons.Filled.Edit),
     MainTab("投资", Icons.AutoMirrored.Filled.List),
+    MainTab("宏观", Icons.Filled.DateRange),
     MainTab("设置", Icons.Filled.Settings),
 )
 
 /**
- * 应用根界面：底部三个功能 Tab
- * 0 = 备忘（默认），1 = 投资（原有功能），2 = 设置
+ * 应用根界面：底部四个功能 Tab
+ * 0 = 备忘（默认），1 = 投资（原有功能），2 = 宏观周期，3 = 设置
  *
  * @param openReviewRequest 通知点击等外部入口请求打开复习流程
  * @param openMemoRequest 通知点击等外部入口请求切到备忘页（每月情境检查）
@@ -108,7 +111,8 @@ fun MainScreen(
                     onOpenReviewConsumed = { requestReview = false }
                 )
                 1 -> InvestmentMainScreen(navigationCallback = {}, showBackButton = false)
-                2 -> SettingsScreen(viewModel = memoViewModel)
+                2 -> MacroScreen()
+                3 -> SettingsScreen(viewModel = memoViewModel)
             }
         }
     }
