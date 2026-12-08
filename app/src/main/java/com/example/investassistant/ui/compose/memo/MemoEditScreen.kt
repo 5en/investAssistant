@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -180,22 +181,40 @@ fun MemoEditScreen(
                 .padding(bottom = 12.dp)
         ) {
             if (previewMode) {
-                // Markdown 预览：只读渲染
-                if (content.isBlank()) {
-                    Box(
-                        Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("内容为空，切回「编辑」输入", fontSize = 13.sp, color = Color.Gray)
+                // Markdown 预览：标题与正文分开渲染，标题完整显示、样式区别于正文
+                val previewTitle = title.trim().ifEmpty { content.trim().take(15) }
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 8.dp)
+                ) {
+                    if (previewTitle.isNotEmpty()) {
+                        Text(
+                            previewTitle,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 28.sp,
+                            color = Color(0xFF222222)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = Color(0xFFE0E0E0))
+                        Spacer(Modifier.height(8.dp))
                     }
-                } else {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp)
-                    ) {
-                        MarkdownBody(text = content)
+                    if (content.isBlank()) {
+                        Box(
+                            Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("内容为空，切回「编辑」输入", fontSize = 13.sp, color = Color.Gray)
+                        }
+                    } else {
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            MarkdownBody(text = content)
+                        }
                     }
                 }
             } else {
