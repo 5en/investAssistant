@@ -1,6 +1,8 @@
 package com.example.investassistant.ui.macro
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,9 +18,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,7 +43,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -186,6 +194,55 @@ private fun RegionSelector(selected: Int, onSelect: (Int) -> Unit) {
     }
 }
 
+// ============ 指标说明弹框 ============
+
+/** 感叹号图标：点击弹出该指标 / 信号的说明（无说明文案时不显示） */
+@Composable
+private fun InfoDot(title: String, content: String?) {
+    if (content.isNullOrBlank()) return
+    var show by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .clickable { show = true },
+        contentAlignment = Alignment.Center
+    ) {
+        val markColor = MaterialTheme.colorScheme.onSurfaceVariant
+        Canvas(
+            Modifier
+                .size(14.dp)
+                .background(NeutralGray.copy(alpha = 0.28f), CircleShape)
+        ) {
+            // 手绘感叹号：竖条 + 圆点，几何居中，避免文字基线下沉
+            val stroke = 1.7.dp.toPx()
+            val cx = size.width / 2f
+            drawLine(
+                markColor,
+                start = Offset(cx, size.height * 0.25f),
+                end = Offset(cx, size.height * 0.57f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round
+            )
+            drawCircle(
+                markColor,
+                radius = stroke * 0.55f,
+                center = Offset(cx, size.height * 0.76f)
+            )
+        }
+    }
+    if (show) {
+        AlertDialog(
+            onDismissRequest = { show = false },
+            confirmButton = {
+                TextButton(onClick = { show = false }) { Text("知道了") }
+            },
+            title = { Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            text = { Text(content, fontSize = 12.sp, lineHeight = 19.sp) }
+        )
+    }
+}
+
 // ============ 周期定位卡 ============
 
 @Composable
@@ -270,12 +327,20 @@ private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfir
                 )
                 Spacer(Modifier.width(6.dp))
                 Column {
-                    Text(
-                        check.label,
-                        fontSize = 12.sp,
-                        color = if (check.triggered) MaterialTheme.colorScheme.onSurface else NeutralGray,
-                        fontWeight = if (check.triggered) FontWeight.Medium else FontWeight.Normal
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            check.label,
+                            fontSize = 12.sp,
+                            color = if (check.triggered) MaterialTheme.colorScheme.onSurface else NeutralGray,
+                            fontWeight = if (check.triggered) FontWeight.Medium else FontWeight.Normal,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        val info = signalInfo(check.label)
+                        if (info != null) {
+                            Spacer(Modifier.width(2.dp))
+                            InfoDot(check.label, info)
+                        }
+                    }
                     Text(check.detail, fontSize = 10.sp, color = NeutralGray)
                 }
             }
@@ -310,12 +375,20 @@ private fun BodyConfirmSection(confirm: BodyConfirm?, allConfirmed: Boolean) {
             )
             Spacer(Modifier.width(6.dp))
             Column {
-                Text(
-                    c.label,
-                    fontSize = 12.sp,
-                    color = if (c.confirmed) MaterialTheme.colorScheme.onSurface else NeutralGray,
-                    fontWeight = if (c.confirmed) FontWeight.Medium else FontWeight.Normal
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        c.label,
+                        fontSize = 12.sp,
+                        color = if (c.confirmed) MaterialTheme.colorScheme.onSurface else NeutralGray,
+                        fontWeight = if (c.confirmed) FontWeight.Medium else FontWeight.Normal,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    val info = bodyInfo(c.label)
+                    if (info != null) {
+                        Spacer(Modifier.width(2.dp))
+                        InfoDot(c.label, info)
+                    }
+                }
                 Text(c.detail, fontSize = 10.sp, color = NeutralGray)
             }
         }
@@ -354,6 +427,11 @@ private fun IndicatorCard(series: MacroSeries, windowStart: Long) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(series.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                val info = seriesInfo(series.key)
+                if (info != null) {
+                    Spacer(Modifier.width(2.dp))
+                    InfoDot(series.title, info)
+                }
                 Spacer(Modifier.weight(1f))
                 latest?.let {
                     Text(
