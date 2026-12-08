@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,16 +46,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.investassistant.ui.memo.MemoViewModel
 import com.example.investassistant.ui.memo.data.Tag
@@ -89,6 +100,12 @@ fun SettingsScreen(viewModel: MemoViewModel) {
     var newTagName by remember { mutableStateOf("") }
     var editingTag by remember { mutableStateOf<Tag?>(null) }
     var editingTagName by remember { mutableStateOf("") }
+
+    // 情境标签拖拽排序：当前被拖标签、拖动位移、各行高度（用于交换阈值）
+    var draggingTagId by remember { mutableStateOf<String?>(null) }
+    var tagDragOffset by remember { mutableStateOf(0f) }
+    val tagRowHeights = remember { mutableStateMapOf<String, Float>() }
+    val haptic = LocalHapticFeedback.current
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -240,33 +257,102 @@ fun SettingsScreen(viewModel: MemoViewModel) {
                     color = Color.Gray,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                 )
+            } else if (viewModel.tags.size > 1) {
+                Text(
+                    "长按拖动可调整顺序",
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                )
             }
             viewModel.tags.forEach { tag ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(tag.name, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                    IconButton(onClick = {
-                        editingTag = tag
-                        editingTagName = tag.name
-                    }) {
+                key(tag.id) {
+                    val dragging = draggingTagId == tag.id
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (dragging) 1f else 0f)
+                            .graphicsLayer { translationY = if (dragging) tagDragOffset else 0f }
+                            .background(if (dragging) Color.White else Color.Transparent)
+                            .then(
+                                if (dragging) Modifier.shadow(6.dp, RoundedCornerShape(8.dp))
+                                else Modifier
+                            )
+                            .onGloballyPositioned {
+                                tagRowHeights[tag.id] = it.size.height.toFloat()
+                            }
+                            .pointerInput(tag.id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        draggingTagId = tag.id
+                                        tagDragOffset = 0f
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        tagDragOffset += dragAmount.y
+                                        val from = viewModel.tags.indexOfFirst { it.id == tag.id }
+                                        if (from < 0) return@detectDragGesturesAfterLongPress
+                                        if (tagDragOffset > 0f) {
+                                            // 向下拖：越过下一行一半高度即交换
+                                            val next = viewModel.tags.getOrNull(from + 1)
+                                            val h = next?.let { tagRowHeights[it.id] }
+                                                ?: return@detectDragGesturesAfterLongPress
+                                            if (tagDragOffset > h / 2f) {
+                                                viewModel.moveTag(from, from + 1)
+                                                tagDragOffset -= h
+                                            }
+                                        } else if (tagDragOffset < 0f) {
+                                            // 向上拖：越过上一行一半高度即交换
+                                            val prev = viewModel.tags.getOrNull(from - 1)
+                                            val h = prev?.let { tagRowHeights[it.id] }
+                                                ?: return@detectDragGesturesAfterLongPress
+                                            if (-tagDragOffset > h / 2f) {
+                                                viewModel.moveTag(from, from - 1)
+                                                tagDragOffset += h
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        draggingTagId = null
+                                        tagDragOffset = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggingTagId = null
+                                        tagDragOffset = 0f
+                                    }
+                                )
+                            }
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
-                            Icons.Filled.Edit,
-                            contentDescription = "编辑标签",
-                            tint = Color(0xFF999999),
-                            modifier = Modifier.size(18.dp)
+                            Icons.Filled.Menu,
+                            contentDescription = "长按拖动排序",
+                            tint = if (dragging) BrandGreen else Color(0xFFCCCCCC),
+                            modifier = Modifier.size(14.dp)
                         )
-                    }
-                    IconButton(onClick = { viewModel.deleteTag(tag.id) }) {
-                        Icon(
-                            Icons.Filled.Delete,
-                            contentDescription = "删除标签",
-                            tint = Color(0xFF999999),
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text(tag.name, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        IconButton(onClick = {
+                            editingTag = tag
+                            editingTagName = tag.name
+                        }) {
+                            Icon(
+                                Icons.Filled.Edit,
+                                contentDescription = "编辑标签",
+                                tint = Color(0xFF999999),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(onClick = { viewModel.deleteTag(tag.id) }) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "删除标签",
+                                tint = Color(0xFF999999),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

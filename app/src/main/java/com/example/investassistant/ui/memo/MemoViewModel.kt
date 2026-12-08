@@ -129,6 +129,14 @@ class MemoViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    /** 拖拽排序：把 fromIndex 处的标签移动到 toIndex，顺序即持久化顺序 */
+    fun moveTag(fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex) return
+        if (fromIndex !in tags.indices || toIndex !in tags.indices) return
+        tags = tags.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+        MemoSPUtils.saveTags(tags)
+    }
+
     /** 删除标签只解除关联，不删条目 */
     fun deleteTag(tagId: String) {
         tags = tags.filterNot { it.id == tagId }
