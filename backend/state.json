@@ -1,4 +1,34 @@
 {
   "version": 1,
-  "regions": {}
+  "regions": {
+    "cn": {
+      "last_run_date": "2026-12-09",
+      "latest_stage": "鱼头区域",
+      "latest_score": 2,
+      "confirmed": "鱼头区域",
+      "confirmed_since": "2026-12-09",
+      "confirmed_score": 2,
+      "candidate": null,
+      "candidate_count": 0,
+      "candidate_since": null,
+      "warning_for": null,
+      "window_until": null,
+      "window_week_sent": 0
+    },
+    "us": {
+      "last_run_date": "2026-12-09",
+      "latest_stage": "鱼尾风险区",
+      "latest_score": -4,
+      "confirmed": "鱼尾风险区",
+      "confirmed_since": "2026-12-09",
+      "confirmed_score": -4,
+      "candidate": null,
+      "candidate_count": 0,
+      "candidate_since": null,
+      "warning_for": null,
+      "window_until": null,
+      "window_week_sent": 0
+    }
+  },
+  "updated_at": "2026-12-09T17:53:56+08:00"
 }

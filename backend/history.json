@@ -1,1 +1,18 @@
-[]
+[
+  {
+    "date": "2026-12-09",
+    "region": "cn",
+    "from": null,
+    "to": "鱼头区域",
+    "score": 2,
+    "event": "baseline"
+  },
+  {
+    "date": "2026-12-09",
+    "region": "us",
+    "from": null,
+    "to": "鱼尾风险区",
+    "score": -4,
+    "event": "baseline"
+  }
+]
