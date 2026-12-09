@@ -12,8 +12,8 @@ import com.example.investassistant.ui.memo.data.PRESET_TAG_NAMES
 import com.example.investassistant.ui.memo.data.ReviewResult
 import com.example.investassistant.ui.memo.data.Tag
 import com.example.investassistant.ui.memo.notif.DailyAlarm
-import com.example.investassistant.ui.memo.notif.ReviewNotifier
-import java.util.Calendar
+import com.example.investassistant.ui.memo.notif.ReminderDelivery
+import com.example.investassistant.ui.memo.notif.ReminderFallback
 import java.util.UUID
 
 /**
@@ -38,6 +38,7 @@ class MemoViewModel(application: Application) : AndroidViewModel(application) {
         ensurePresetTags()
         reload()
         runCatching { DailyAlarm.schedule(getApplication()) }
+        runCatching { ReminderFallback.ensure(getApplication()) }
         compensateMissedNotification()
     }
 
@@ -166,6 +167,8 @@ class MemoViewModel(application: Application) : AndroidViewModel(application) {
         settings = newSettings
         MemoSPUtils.saveSettings(newSettings)
         runCatching { DailyAlarm.schedule(getApplication()) }
+        // 提醒时间 / 开关变化后重置兜底任务排期
+        runCatching { ReminderFallback.reschedule(getApplication()) }
     }
 
     // ===== 备份 =====
@@ -177,28 +180,15 @@ class MemoViewModel(application: Application) : AndroidViewModel(application) {
         if (ok) {
             reload()
             runCatching { DailyAlarm.schedule(getApplication()) }
+            runCatching { ReminderFallback.reschedule(getApplication()) }
         }
         return ok
     }
 
     private fun persistMemos() = MemoSPUtils.saveMemos(memos)
 
-    /** 启动补偿：每天复习时间已过、今天还没发过提醒且队列有内容时补发一条通知（对抗 ROM 杀后台） */
+    /** 启动补偿：错过的每日提醒在这里补发（对抗 ROM 杀后台 / 闹钟丢失） */
     private fun compensateMissedNotification() {
-        runCatching {
-            val app = getApplication<Application>()
-            if (!settings.notificationsEnabled || !ReviewNotifier.canNotify(app)) return
-            val cal = Calendar.getInstance()
-            val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-            if (nowMinutes < settings.reviewHour * 60 + settings.reviewMinute) return
-            val today = ReviewScheduler.dateString()
-            if (settings.lastNotifiedDate == today) return
-            val queue = todayQueue()
-            if (queue.isEmpty()) return
-            if (!ReviewNotifier.showReviewNotification(app, queue.size)) return
-            val updated = settings.copy(lastNotifiedDate = today)
-            settings = updated
-            MemoSPUtils.saveSettings(updated)
-        }
+        runCatching { ReminderDelivery.deliver(getApplication()) }
     }
 }

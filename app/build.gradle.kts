@@ -50,6 +50,8 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.viewpager2)
     implementation(libs.material)
+    // WorkManager：每日提醒兜底（闹钟丢失 / 被 ROM 冻结时补发）
+    implementation(libs.androidx.work.runtime.ktx)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

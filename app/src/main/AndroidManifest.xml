@@ -47,12 +47,13 @@
             android:name=".ui.memo.notif.ReminderReceiver"
             android:exported="false" />
 
-        <!-- 开机 / 时间变更 / 时区变更后重排闹钟 -->
+        <!-- 开机 / 应用更新 / 时间变更 / 时区变更后重排闹钟 -->
         <receiver
             android:name=".ui.memo.notif.BootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>

@@ -12,6 +12,9 @@ import java.util.Calendar
 /** 每日复习闹钟：每天固定复习时间触发一次汇总检查 */
 object DailyAlarm {
     private const val REQUEST_CODE = 2001
+    /** 备用闹钟：主闹钟之后 90 分钟再触发一次（接收端幂等，当天已提醒会自动跳过） */
+    private const val BACKUP_REQUEST_CODE = 2002
+    private const val BACKUP_DELAY_MS = 90 * 60 * 1000L
     private const val SHOW_REQUEST_CODE = 3001
     const val ACTION_DAILY_REVIEW = "com.example.investassistant.action.DAILY_REVIEW"
 
@@ -21,6 +24,7 @@ object DailyAlarm {
         val pi = pendingIntent(context)
         if (!settings.notificationsEnabled) {
             am.cancel(pi)
+            am.cancel(backupPendingIntent(context))
             return
         }
         val triggerAt = nextTriggerTime(settings.reviewHour, settings.reviewMinute)
@@ -40,7 +44,7 @@ object DailyAlarm {
             am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent), pi)
         }.isSuccess
         if (!ok) {
-            // 极少数设备 setAlarmClock 失败时，退回普通精确闹钟
+            // 极少数设备 setAlarmClock 失败（如未授予“闹钟和提醒”权限）时，退回普通精确/非精确闹钟
             val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
             if (canExact) {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
@@ -48,18 +52,33 @@ object DailyAlarm {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
             }
         }
+        // 备用闹钟：主闹钟 90 分钟后再触发一次，用于对抗 ROM 吞掉主闹钟、
+        // 或主闹钟投递时进程被冻结的情况（非精确闹钟无需精确闹钟权限）
+        runCatching {
+            am.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAt + BACKUP_DELAY_MS,
+                backupPendingIntent(context)
+            )
+        }
     }
 
     fun cancel(context: Context) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         am.cancel(pendingIntent(context))
+        am.cancel(backupPendingIntent(context))
     }
 
-    private fun pendingIntent(context: Context): PendingIntent {
+    private fun pendingIntent(context: Context): PendingIntent = broadcast(context, REQUEST_CODE)
+
+    private fun backupPendingIntent(context: Context): PendingIntent =
+        broadcast(context, BACKUP_REQUEST_CODE)
+
+    private fun broadcast(context: Context, requestCode: Int): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java).setAction(ACTION_DAILY_REVIEW)
         return PendingIntent.getBroadcast(
             context,
-            REQUEST_CODE,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

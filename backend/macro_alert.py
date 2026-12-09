@@ -1,0 +1,1094 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+investAssistant 宏观周期转换提醒后端。
+
+职责（详见 README 说明）：
+1. 每天定时抓取与 App 相同的数据源（东方财富 datacenter、腾讯/新浪日线、国家统计局失业率）；
+2. 移植 App 的评分逻辑：
+   - 8 信号打分 -> 五档周期定位：参见 app/.../macro/MacroScore.kt
+   - 鱼身三要素确认：参见 app/.../macro/MacroBodyConfirm.kt
+   两份实现必须保持同步，修改规则时请同时更新 Kotlin 与 Python。
+3. 状态机：候选阶段连续 3 天一致才确认切换（防抖动），确认后 4 周窗口每周复述；
+4. 有值得通知的事件时通过 SMTP 发送邮件（QQ 邮箱授权码）。
+
+运行模式：
+  python backend/macro_alert.py              # 生产：抓取 -> 计算 -> 发信 -> 写状态
+  python backend/macro_alert.py --dry-run    # 演练：只打印，不发信、不写状态
+  python backend/macro_alert.py --test-email # 只发一封测试邮件，验证 SMTP 配置
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import smtplib
+import ssl
+import sys
+import time
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta
+from email.header import Header
+from email.mime.text import MIMEText
+from email.utils import formataddr
+from pathlib import Path
+
+try:
+    from zoneinfo import ZoneInfo
+
+    TZ = ZoneInfo("Asia/Shanghai")
+except Exception:  # 极少数环境缺少 tzdata
+    from datetime import timezone
+
+    TZ = timezone(timedelta(hours=8))
+
+BASE_DIR = Path(__file__).resolve().parent
+STATE_PATH = BASE_DIR / "state.json"
+HISTORY_PATH = BASE_DIR / "history.json"
+
+DATACENTER = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+TENCENT_US_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get"
+SINA_KLINE = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
+EM_KLINE = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+)
+
+DAY_MS = 24 * 60 * 60 * 1000
+
+REGIONS = (("cn", "中国"), ("us", "美国"))
+CONFIRM_DAYS = 3  # 候选阶段连续一致天数
+WINDOW_DAYS = 28  # 转换确认后的复述窗口
+WEEKLY_THRESHOLDS = (7, 14, 21, 28)  # 窗口内各次复述的天数阈值
+
+STAGE_BODY = "鱼身"
+
+
+# ============================================================
+# 一、网络与解析工具
+# ============================================================
+
+def http_get(url: str, headers: dict | None = None, timeout: int = 15, retries: int = 2) -> str | None:
+    """带重试的 GET，失败返回 None（与 App 的 httpGet 行为一致）。"""
+    merged = {
+        "User-Agent": USER_AGENT,
+        "Referer": "https://data.eastmoney.com/",
+        "Accept": "application/json, text/plain, */*",
+    }
+    if headers:
+        merged.update(headers)
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=merged)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if 200 <= resp.status < 300:
+                    return resp.read().decode("utf-8", errors="replace")
+        except Exception as exc:  # noqa: BLE001 - 网络错误一律降级
+            if attempt >= retries:
+                print(f"[warn] GET 失败: {url[:120]} -> {exc}", file=sys.stderr)
+            time.sleep(1 + attempt)
+    return None
+
+
+def datacenter_url(report_name: str, sort_column: str = "REPORT_DATE",
+                   page_size: int = 500, filter_expr: str | None = None) -> str:
+    qs = (
+        f"?reportName={report_name}&columns=ALL&pageNumber=1&pageSize={page_size}"
+        f"&sortColumns={sort_column}&sortTypes=-1"
+    )
+    if filter_expr:
+        qs += "&filter=" + urllib.parse.quote(filter_expr, safe="")
+    return DATACENTER + qs
+
+
+def parse_rows(body: str | None) -> list[dict] | None:
+    if not body:
+        return None
+    try:
+        root = json.loads(body)
+        if root.get("success") is not True:
+            return None
+        data = (root.get("result") or {}).get("data")
+        return data if isinstance(data, list) else None
+    except Exception:
+        return None
+
+
+def to_float(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_dt(raw) -> int | None:
+    """'2026-11-30 00:00:00' -> epoch millis"""
+    if not isinstance(raw, str):
+        return None
+    try:
+        return int(datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S").timestamp() * 1000)
+    except ValueError:
+        try:
+            return int(datetime.strptime(raw[:10], "%Y-%m-%d").timestamp() * 1000)
+        except ValueError:
+            return None
+
+
+def parse_day(raw) -> int | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return int(datetime.strptime(raw[:10], "%Y-%m-%d").timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def parse_compact_month(raw: str) -> int | None:
+    if isinstance(raw, str) and len(raw) == 6 and raw.isdigit():
+        try:
+            return int(datetime(int(raw[:4]), int(raw[4:6]), 1).timestamp() * 1000)
+        except ValueError:
+            return None
+    return None
+
+
+def points_from_rows(rows: list[dict] | None, date_field: str, value_field: str,
+                     transform=None) -> list[tuple[int, float]]:
+    if not rows:
+        return []
+    pts: list[tuple[int, float]] = []
+    for row in rows:
+        ts = parse_dt(row.get(date_field))
+        val = to_float(row.get(value_field))
+        if ts is None or val is None:
+            continue
+        if transform:
+            val = transform(val)
+        pts.append((ts, val))
+    pts.sort(key=lambda p: p[0])
+    return pts
+
+
+# ============================================================
+# 二、数据抓取（与 MacroRepository.kt 同源）
+# ============================================================
+
+def fetch_cn_series() -> tuple[dict[str, list], list[str]]:
+    """中国指标：PMI(制造业)、CPI、M2、LPR、10Y 国债、城镇调查失业率（可选源）。"""
+    series: dict[str, list] = {}
+    failed: list[str] = []
+
+    rows = parse_rows(http_get(datacenter_url("RPT_ECONOMY_PMI", page_size=300)))
+    pts = points_from_rows(rows, "REPORT_DATE", "MAKE_INDEX")
+    if pts:
+        series["cn_pmi_mfg"] = pts
+    else:
+        failed.append("中国 PMI")
+
+    rows = parse_rows(http_get(datacenter_url("RPT_ECONOMY_CPI", page_size=300)))
+    pts = points_from_rows(rows, "REPORT_DATE", "NATIONAL_SAME")
+    if pts:
+        series["cn_cpi"] = pts
+    else:
+        failed.append("中国 CPI")
+
+    rows = parse_rows(http_get(datacenter_url("RPT_ECONOMY_CURRENCY_SUPPLY", page_size=300)))
+    pts = points_from_rows(rows, "REPORT_DATE", "BASIC_CURRENCY_SAME")
+    if pts:
+        series["cn_m2"] = pts
+    else:
+        failed.append("中国 M2")
+
+    rows = parse_rows(http_get(datacenter_url("RPTA_WEB_RATE", sort_column="TRADE_DATE", page_size=500)))
+    pts = points_from_rows(rows, "TRADE_DATE", "LPR1Y")
+    if pts:
+        series["cn_lpr"] = pts
+    else:
+        failed.append("中国 LPR")
+
+    rows = parse_rows(http_get(datacenter_url("RPTA_WEB_TREASURYYIELD",
+                                              sort_column="SOLAR_DATE", page_size=1600)))
+    pts = points_from_rows(rows, "SOLAR_DATE", "EMM00166466")
+    if pts:
+        series["cn_bond_10y"] = pts
+    else:
+        failed.append("中国 10Y 国债")
+
+    # 失业率为可选增强源，失败静默降级（与 App 一致）
+    unemp = fetch_nbs_unemployment()
+    if unemp:
+        series["cn_unemployment"] = unemp
+
+    return series, failed
+
+
+def fetch_us_series() -> tuple[dict[str, list], list[str]]:
+    """美国指标：ISM PMI、失业率、CPI、联邦基金目标利率（上限）。"""
+    series: dict[str, list] = {}
+    failed: list[str] = []
+
+    indicators = (
+        ("us_pmi", "美国 ISM PMI", "EMG00002790"),
+        ("us_unemployment", "美国 失业率", "EMG00001039"),
+        ("us_cpi", "美国 CPI", "EMG00000733"),
+        ("us_fed_rate", "美国 联邦基金利率", "EMG00342250"),
+    )
+    for key, label, indicator_id in indicators:
+        rows = parse_rows(http_get(datacenter_url(
+            "RPT_ECONOMICVALUE_USANEW", page_size=500,
+            filter_expr=f'(INDICATOR_ID="{indicator_id}")',
+        )))
+        pts = points_from_rows(rows, "REPORT_DATE", "VALUE")
+        if pts:
+            series[key] = pts
+        else:
+            failed.append(label)
+    return series, failed
+
+
+def fetch_nbs_unemployment() -> list[tuple[int, float]] | None:
+    """国家统计局城镇调查失业率（需要先取 Cookie，WAF 环境可能失败，失败返回 None）。"""
+    try:
+        req = urllib.request.Request(
+            "https://data.stats.gov.cn/easyquery.htm?cn=A01",
+            headers={"User-Agent": USER_AGENT},
+        )
+        cookies: list[str] = []
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            for header in resp.headers.get_all("Set-Cookie") or []:
+                part = header.split(";")[0]
+                if "=" in part:
+                    cookies.append(part)
+        if not cookies:
+            return None
+        dfwds = urllib.parse.quote('[{"wdcode":"zb","valuecode":"A0203"}]', safe="")
+        k1 = int(time.time() * 1000)
+        url = (
+            "https://data.stats.gov.cn/easyquery.htm?m=QueryData&dbcode=hgyd"
+            "&rowcode=zb&colcode=sj&wds=%5B%5D&dfwds=" + dfwds + f"&k1={k1}"
+        )
+        body = http_get(url, headers={
+            "Cookie": "; ".join(cookies),
+            "Referer": "https://data.stats.gov.cn/easyquery.htm?cn=A01",
+            "X-Requested-With": "XMLHttpRequest",
+        })
+        if not body:
+            return None
+        returndata = (json.loads(body) or {}).get("returndata") or {}
+
+        zb_names: dict[str, str] = {}
+        for wd in returndata.get("wdnodes") or []:
+            if wd.get("wdcode") == "zb":
+                for node in wd.get("nodes") or []:
+                    zb_names[node.get("code")] = node.get("name")
+
+        pts: list[tuple[int, float]] = []
+        for dn in returndata.get("datanodes") or []:
+            code = dn.get("code") or ""
+            parts = code.split("_sj.")
+            if len(parts) != 2:
+                continue
+            zb_code = parts[0].removeprefix("zb.")
+            if (zb_names.get(zb_code) or "").strip() != "全国城镇调查失业率":
+                continue
+            ts = parse_compact_month(parts[1])
+            value = to_float((dn.get("data") or {}).get("data"))
+            if ts is None or value is None:
+                continue
+            pts.append((ts, value))
+        if not pts:
+            return None
+        pts.sort(key=lambda p: p[0])
+        return pts[-120:]
+    except Exception:  # noqa: BLE001 - 可选源，任何异常都降级
+        return None
+
+
+def _asset_trades(items: list, date_idx: int, close_idx: int, vol_idx: int) -> list[dict] | None:
+    trades: list[dict] = []
+    for item in items:
+        if not isinstance(item, list) or len(item) <= max(date_idx, close_idx, vol_idx):
+            continue
+        ts = parse_day(item[date_idx])
+        close = to_float(item[close_idx])
+        if ts is None or close is None:
+            continue
+        vol = to_float(item[vol_idx]) or 0.0
+        trades.append({"time": ts, "close": close, "volume": vol})
+    return trades if len(trades) >= 150 else None
+
+
+def fetch_tencent_kline(url: str, code: str) -> list[dict] | None:
+    body = http_get(url)
+    if not body:
+        return None
+    try:
+        node = ((json.loads(body).get("data") or {}).get(code)) or {}
+        arr = node.get("day") or node.get("qfqday") or []
+        return _asset_trades(arr, 0, 2, 5)
+    except Exception:
+        return None
+
+
+def fetch_sina_kline(symbol: str) -> list[dict] | None:
+    body = http_get(f"{SINA_KLINE}?symbol={symbol}&scale=240&datalen=640")
+    if not body:
+        return None
+    try:
+        items = []
+        for el in json.loads(body):
+            items.append([el.get("day"), None, el.get("close"), None, None, el.get("volume")])
+        return _asset_trades(items, 0, 2, 5)
+    except Exception:
+        return None
+
+
+def fetch_em_kline(secid: str) -> list[dict] | None:
+    url = (f"{EM_KLINE}?secid={secid}&fields1=f1,f2&fields2=f51,f53,f56"
+           "&klt=101&fqt=1&beg=20230101&end=20500101&lmt=800")
+    body = http_get(url)
+    if not body:
+        return None
+    try:
+        klines = ((json.loads(body).get("data") or {}).get("klines")) or []
+        trades: list[dict] = []
+        for line in klines:
+            parts = str(line).split(",")
+            if len(parts) < 3:
+                continue
+            ts = parse_day(parts[0])
+            close = to_float(parts[1])
+            if ts is None or close is None:
+                continue
+            trades.append({"time": ts, "close": close, "volume": to_float(parts[2]) or 0.0})
+        return trades if len(trades) >= 150 else None
+    except Exception:
+        return None
+
+
+def fetch_assets() -> tuple[dict[str, dict], list[str]]:
+    """鱼身确认参考资产：沪深300（腾讯→新浪）、标普500（腾讯→东财）。"""
+    assets: dict[str, dict] = {}
+    failed: list[str] = []
+
+    trades = (fetch_tencent_kline(f"{TENCENT_KLINE}?param=sh000300,day,,,640,qfq", "sh000300")
+              or fetch_sina_kline("sh000300"))
+    if trades:
+        assets["cn"] = {"name": "沪深300", "points": trades}
+    else:
+        failed.append("沪深300 日线")
+
+    trades = (fetch_tencent_kline(f"{TENCENT_US_KLINE}?param=usINX,day,,,640,qfq", "usINX")
+              or fetch_em_kline("100.SPX"))
+    if trades:
+        assets["us"] = {"name": "标普500", "points": trades}
+    else:
+        failed.append("标普500 日线")
+
+    return assets, failed
+
+
+# ============================================================
+# 三、评分逻辑（移植自 MacroScore.kt / MacroBodyConfirm.kt，改动需双向同步）
+# ============================================================
+
+def point_months_ago(points: list[tuple[int, float]], months: int):
+    """MacroScore.kt 的 pointMonthsAgo：找不到时回退首点。"""
+    if not points:
+        return None
+    target = points[-1][0] - months * 30 * DAY_MS
+    for ts, val in reversed(points):
+        if ts <= target:
+            return ts, val
+    return points[0]
+
+
+def point_months_ago_strict(points: list[tuple[int, float]], months: int):
+    """MacroBodyConfirm.kt 的 pointMonthsAgoStrict：历史不足返回 None。"""
+    if not points:
+        return None
+    target = points[-1][0] - months * 30 * DAY_MS
+    for ts, val in reversed(points):
+        if ts <= target:
+            return ts, val
+    return None
+
+
+def us_checks(series: dict[str, list]) -> list[dict]:
+    checks: list[dict] = []
+
+    pts = series.get("us_fed_rate") or []
+    if len(pts) >= 2:
+        latest = pts[-1][1]
+        ago6 = point_months_ago(pts, 6)
+        if ago6:
+            delta = latest - ago6[1]
+            checks.append({
+                "label": "降息周期（近 6 月降 ≥ 25bp）",
+                "detail": f"近 6 月 {delta:+.2f}pp，当前 {latest:.2f}%",
+                "triggered": delta <= -0.25, "score": 2,
+            })
+            checks.append({
+                "label": "加息周期（近 6 月升 ≥ 25bp）",
+                "detail": f"近 6 月 {delta:+.2f}pp",
+                "triggered": delta >= 0.25, "score": -2,
+            })
+
+    pts = series.get("us_pmi") or []
+    if len(pts) >= 2:
+        latest = pts[-1][1]
+        rising = pts[-1][1] > pts[-2][1]
+        checks.append({
+            "label": "PMI 收缩回升（<50 且环比上行）",
+            "detail": f"当前 {latest:.1f}，环比{'回升' if rising else '回落'}",
+            "triggered": latest < 50 and rising, "score": 2,
+        })
+        checks.append({
+            "label": "PMI 扩张回落（>50 且环比下行）",
+            "detail": f"当前 {latest:.1f}，环比{'回升' if rising else '回落'}",
+            "triggered": latest > 50 and not rising, "score": -2,
+        })
+
+    pts = series.get("us_unemployment") or []
+    if len(pts) >= 16:
+        ma3 = [(pts[i][1] + pts[i - 1][1] + pts[i - 2][1]) / 3 for i in range(2, len(pts))]
+        window = ma3[:-3][-12:]
+        if window:
+            rise = ma3[-1] - min(window)
+            checks.append({
+                "label": "萨姆规则衰退预警（3 月均值较低点 +0.5pp）",
+                "detail": f"较 12 月低点 {rise:+.1f}pp",
+                "triggered": rise >= 0.5, "score": -2,
+            })
+        latest_ts, latest_val = pts[-1]
+        recent_max = max(v for ts, v in pts if ts >= latest_ts - 365 * DAY_MS)
+        checks.append({
+            "label": "失业率高位企稳（自高点回落 ≥ 0.3pp）",
+            "detail": f"当前 {latest_val:.1f}%，近一年高点 {recent_max:.1f}%",
+            "triggered": recent_max - latest_val >= 0.3, "score": 1,
+        })
+
+    pts = series.get("us_cpi") or []
+    if pts:
+        latest = pts[-1][1]
+        checks.append({
+            "label": "通胀高位（CPI 同比 > 3%）",
+            "detail": f"最新 CPI 同比 {latest:.1f}%",
+            "triggered": latest > 3, "score": -1,
+        })
+    return checks
+
+
+def cn_checks(series: dict[str, list]) -> list[dict]:
+    checks: list[dict] = []
+
+    pts = series.get("cn_lpr") or []
+    if len(pts) >= 2:
+        latest = pts[-1][1]
+        ago6 = point_months_ago(pts, 6)
+        if ago6:
+            delta = latest - ago6[1]
+            checks.append({
+                "label": "LPR 下调（近 6 月 ≥ 10bp）",
+                "detail": f"近 6 月 {delta * 100:+.1f}bp，1Y 当前 {latest:.2f}%",
+                "triggered": delta <= -0.10, "score": 2,
+            })
+            checks.append({
+                "label": "LPR 上调（近 6 月 ≥ 10bp）",
+                "detail": f"近 6 月 {delta * 100:+.1f}bp",
+                "triggered": delta >= 0.10, "score": -2,
+            })
+
+    pts = series.get("cn_pmi_mfg") or []
+    if len(pts) >= 2:
+        latest = pts[-1][1]
+        rising = pts[-1][1] > pts[-2][1]
+        checks.append({
+            "label": "PMI 收缩回升（<50 且环比上行）",
+            "detail": f"当前 {latest:.1f}，环比{'回升' if rising else '回落'}",
+            "triggered": latest < 50 and rising, "score": 2,
+        })
+        checks.append({
+            "label": "PMI 扩张回落（>50 且环比下行）",
+            "detail": f"当前 {latest:.1f}，环比{'回升' if rising else '回落'}",
+            "triggered": latest > 50 and not rising, "score": -2,
+        })
+
+    pts = series.get("cn_m2") or []
+    if len(pts) >= 2:
+        latest = pts[-1][1]
+        ago3 = point_months_ago(pts, 3)
+        if ago3:
+            delta = latest - ago3[1]
+            checks.append({
+                "label": "流动性改善（M2 同比 3 月抬升 ≥ 0.3pp）",
+                "detail": f"M2 同比 {latest:.1f}%，较 3 月前 {delta:+.1f}pp",
+                "triggered": delta >= 0.3, "score": 1,
+            })
+
+    pts = series.get("cn_cpi") or []
+    if pts:
+        latest = pts[-1][1]
+        checks.append({
+            "label": "通胀高位（CPI 同比 > 3%）",
+            "detail": f"最新 CPI 同比 {latest:.1f}%",
+            "triggered": latest > 3, "score": -1,
+        })
+
+    pts = series.get("cn_unemployment") or []
+    if len(pts) >= 2:
+        latest = pts[-1][1]
+        ago6 = point_months_ago(pts, 6)
+        if ago6:
+            delta = latest - ago6[1]
+            checks.append({
+                "label": "就业改善（失业率近 6 月降 ≥ 0.2pp）",
+                "detail": f"当前 {latest:.1f}%，近 6 月 {delta:+.1f}pp",
+                "triggered": delta <= -0.2, "score": 1,
+            })
+            checks.append({
+                "label": "就业恶化（失业率近 6 月升 ≥ 0.3pp）",
+                "detail": f"当前 {latest:.1f}%，近 6 月 {delta:+.1f}pp",
+                "triggered": delta >= 0.3, "score": -1,
+            })
+    return checks
+
+
+def verdict_of(score: int) -> tuple[str, str]:
+    if score >= 2:
+        return "鱼头区域", "政策与景气底部信号共振，宏观环境偏顺风"
+    if score == 1:
+        return "偏鱼头", "已出现部分底部信号，可保持积极关注"
+    if score == 0:
+        return "中性", "多空信号交织，等待方向进一步确认"
+    if score == -1:
+        return "偏鱼尾", "已出现部分顶部信号，注意控制仓位"
+    return "鱼尾风险区", "景气见顶或紧缩压制，宏观环境偏逆风"
+
+
+# ---------- 鱼身三要素（MacroBodyConfirm.kt） ----------
+
+def easing_check(series: dict[str, list], region: str) -> dict:
+    label = "宽松启动（利率下行周期）"
+    if region == "us":
+        pts = series.get("us_fed_rate") or []
+        if not pts:
+            return {"label": label, "detail": "美联储利率数据不足", "confirmed": False}
+        ago = point_months_ago_strict(pts, 6)
+        if not ago:
+            return {"label": label, "detail": "美联储利率历史不足 6 个月", "confirmed": False}
+        latest = pts[-1][1]
+        delta = latest - ago[1]
+        return {
+            "label": label,
+            "detail": f"美联储利率近 6 月 {delta:+.2f}pp（当前 {latest:.2f}%）",
+            "confirmed": delta <= -0.25,
+        }
+
+    lpr_delta = None
+    pts = series.get("cn_lpr") or []
+    if pts:
+        ago = point_months_ago_strict(pts, 6)
+        if ago:
+            lpr_delta = pts[-1][1] - ago[1]
+    bond_delta = None
+    pts = series.get("cn_bond_10y") or []
+    if pts:
+        ago = point_months_ago_strict(pts, 6)
+        if ago:
+            bond_delta = pts[-1][1] - ago[1]
+    if lpr_delta is None and bond_delta is None:
+        return {"label": label, "detail": "利率数据不足", "confirmed": False}
+    lpr_ok = lpr_delta is not None and lpr_delta <= -0.10
+    bond_ok = bond_delta is not None and bond_delta <= -0.20
+    detail = (
+        "LPR 近 6 月 " + (f"{lpr_delta * 100:+.0f}bp" if lpr_delta is not None else "数据不足")
+        + " · 10Y 国债近 6 月 " + (f"{bond_delta * 100:+.0f}bp" if bond_delta is not None else "数据不足")
+    )
+    return {"label": label, "detail": detail, "confirmed": lpr_ok or bond_ok}
+
+
+def higher_low_check(pts: list[dict]) -> dict:
+    label = "低点抬高（回调不破前低）"
+    if len(pts) < 60:
+        return {"label": label, "detail": "历史数据不足", "confirmed": False}
+
+    window = 5
+    swing_idx: list[int] = []
+    for i in range(window, len(pts) - window):
+        v = pts[i]["close"]
+        is_low = True
+        for j in range(i - window, i + window + 1):
+            if j != i and pts[j]["close"] < v:
+                is_low = False
+                break
+        if is_low:
+            swing_idx.append(i)
+    if len(swing_idx) < 2:
+        return {"label": label, "detail": "未识别到足够的回调低点", "confirmed": False}
+
+    last_idx = swing_idx[-1]
+    prev_idx = None
+    for i in reversed(swing_idx[:-1]):
+        if last_idx - i >= 10:
+            prev_idx = i
+            break
+    if prev_idx is None:
+        return {"label": label, "detail": "回调低点间隔过近，无法确认", "confirmed": False}
+
+    prev_low = pts[prev_idx]["close"]
+    last_low = pts[last_idx]["close"]
+    current = pts[-1]["close"]
+    after = [p["close"] for p in pts[last_idx + 1:]]
+    after_min = min(after) if after else None
+
+    higher = last_low > prev_low * 1.001
+    not_broken = after_min is None or after_min >= prev_low
+    above_last = current >= last_low * 1.03
+    detail = (
+        f"低点 {prev_low:.0f} → {last_low:.0f}（{(last_low / prev_low - 1) * 100:+.1f}%），"
+        f"现价较最新低点 {(current / last_low - 1) * 100:+.1f}%"
+    )
+    return {"label": label, "detail": detail, "confirmed": higher and not_broken and above_last}
+
+
+def volume_up_check(pts: list[dict]) -> dict:
+    label = "放量上涨（20 日量能/涨幅）"
+    if len(pts) < 121:
+        return {"label": label, "detail": "历史数据不足 120 日", "confirmed": False}
+
+    vol20 = sum(p["volume"] for p in pts[-20:]) / 20
+    vol120 = sum(p["volume"] for p in pts[-120:]) / 120
+    if vol120 <= 0:
+        return {"label": label, "detail": "成交量数据缺失", "confirmed": False}
+
+    ratio = vol20 / vol120
+    ret20 = pts[-1]["close"] / pts[-21]["close"] - 1
+    detail = f"20 日均量 {ratio:.2f}× 120 日 · 20 日涨幅 {ret20 * 100:+.1f}%"
+    return {"label": label, "detail": detail, "confirmed": ratio >= 1.2 and ret20 >= 0.02}
+
+
+def body_confirm(series: dict[str, list], assets: dict[str, dict], region: str) -> dict | None:
+    asset = assets.get(region)
+    if not asset:
+        return None
+    checks = [
+        easing_check(series, region),
+        higher_low_check(asset["points"]),
+        volume_up_check(asset["points"]),
+    ]
+    confirmed_count = sum(1 for c in checks if c["confirmed"])
+    return {
+        "asset": asset["name"],
+        "checks": checks,
+        "confirmed_count": confirmed_count,
+        "total": len(checks),
+        "all_confirmed": confirmed_count == len(checks),
+    }
+
+
+def compute_region(region: str, series: dict[str, list], assets: dict[str, dict],
+                   confirmed_stage: str | None) -> dict | None:
+    """计算某地区当前有效阶段；数据不足返回 None。"""
+    checks = us_checks(series) if region == "us" else cn_checks(series)
+    if not checks:
+        return None
+    score = sum(c["score"] for c in checks if c["triggered"])
+    score_stage, advice = verdict_of(score)
+    body = body_confirm(series, assets, region)
+
+    if body and body["all_confirmed"]:
+        stage = STAGE_BODY
+    elif body is None and confirmed_stage == STAGE_BODY:
+        # 资产数据缺失时，不因数据缺口把"鱼身"误判为退出
+        stage = STAGE_BODY
+    else:
+        stage = score_stage
+
+    return {
+        "stage": stage,
+        "score": score,
+        "score_stage": score_stage,
+        "checks": checks,
+        "body": body,
+        "advice": advice,
+    }
+
+
+# ============================================================
+# 四、状态机与邮件内容
+# ============================================================
+
+def format_result_lines(result: dict) -> list[str]:
+    lines = [f"当前判定：{result['stage']}（总分 {result['score']:+d}）"]
+    for c in result["checks"]:
+        if c["triggered"]:
+            lines.append(f"  [触发] {c['label']}：{c['detail']}")
+    body = result.get("body")
+    if body:
+        lines.append(f"鱼身三要素（{body['asset']}）：满足 {body['confirmed_count']}/{body['total']}")
+        for c in body["checks"]:
+            mark = "[满足]" if c["confirmed"] else "[未满足]"
+            lines.append(f"  {mark} {c['label']}：{c['detail']}")
+    lines.append(f"建议：{result['advice']}")
+    return lines
+
+
+def add_alert(alerts: list, region_key: str, short: str, kind: str,
+              headline: str, lines: list[str]) -> None:
+    alerts.append({
+        "region_key": region_key,
+        "short": short,
+        "kind": kind,
+        "headline": headline,
+        "lines": lines,
+    })
+
+
+def process_region(region_key: str, label: str, result: dict, r: dict,
+                   today: date, alerts: list, history: list) -> None:
+    """按天推进单个地区的状态机；r 为 state['regions'][region_key]。"""
+    if r.get("last_run_date") == today.isoformat():
+        print(f"[{label}] 今日已处理过，跳过")
+        return
+    r["last_run_date"] = today.isoformat()
+    r["latest_stage"] = result["stage"]
+    r["latest_score"] = result["score"]
+
+    stage = result["stage"]
+    score = result["score"]
+    confirmed = r.get("confirmed")
+
+    # 首次运行：建立基线，不发转换邮件，只发一封"监控已启动"
+    if not confirmed:
+        r.update({
+            "confirmed": stage,
+            "confirmed_since": today.isoformat(),
+            "confirmed_score": score,
+            "candidate": None,
+            "candidate_count": 0,
+            "candidate_since": None,
+            "warning_for": None,
+            "window_until": None,
+            "window_week_sent": 0,
+        })
+        history.append({
+            "date": today.isoformat(), "region": region_key,
+            "from": None, "to": stage, "score": score, "event": "baseline",
+        })
+        add_alert(
+            alerts, region_key,
+            short=f"{label}已开始监控（{stage}）",
+            kind="监控启动",
+            headline=f"{label}当前阶段：{stage}",
+            lines=format_result_lines(result) + [
+                "这是后端第一次运行，已记录基线；之后阶段变化时会按 预警 -> 确认 -> 4 周复述 的节奏提醒你。",
+            ],
+        )
+        body_near_warning(region_key, label, result, r, today, alerts)
+        return
+
+    confirmed_since = date.fromisoformat(r["confirmed_since"])
+    window_until = date.fromisoformat(r["window_until"]) if r.get("window_until") else None
+    transition_today = False
+
+    if stage == confirmed:
+        r["candidate"] = None
+        r["candidate_count"] = 0
+        r["candidate_since"] = None
+        r["warning_for"] = None
+
+        # 4 周窗口内的周期性复述（按阈值推进，错过一天也能补发）
+        if window_until and today > window_until:
+            r["window_until"] = None  # 窗口已过期（如长期未运行），清理
+        elif window_until:
+            sent = int(r.get("window_week_sent") or 0)
+            days = (today - confirmed_since).days
+            while sent < len(WEEKLY_THRESHOLDS) and days >= WEEKLY_THRESHOLDS[sent]:
+                week_no = min(sent + 2, 4)
+                if sent == len(WEEKLY_THRESHOLDS) - 1:
+                    headline = f"{label}转换窗口结束：仍处于 {stage}"
+                    kind = "窗口结束"
+                else:
+                    headline = f"{label}仍处于 {stage}（转换第 {week_no} 周）"
+                    kind = "周度复述"
+                add_alert(
+                    alerts, region_key,
+                    short=f"{label} {stage}（第{week_no}周）",
+                    kind=kind,
+                    headline=headline,
+                    lines=[
+                        f"自 {r['confirmed_since']} 确认转换，当前仍为 {stage}"
+                        f"（最新总分 {score:+d}）。",
+                        f"建议：{result['advice']}",
+                        "窗口期结束后不再重复提醒；下一次提醒取决于阶段是否再次变化。",
+                    ],
+                )
+                sent += 1
+            r["window_week_sent"] = sent
+            if days > WINDOW_DAYS:
+                r["window_until"] = None
+    else:
+        # 候选阶段推进
+        if r.get("candidate") == stage:
+            r["candidate_count"] = int(r.get("candidate_count") or 0) + 1
+        else:
+            r["candidate"] = stage
+            r["candidate_count"] = 1
+            r["candidate_since"] = today.isoformat()
+            r["warning_for"] = None
+
+        # 首次出现候选：发预警（每个候选周期只发一次）
+        if r.get("warning_for") != stage:
+            r["warning_for"] = stage
+            add_alert(
+                alerts, region_key,
+                short=f"{label}预警 {confirmed}→{stage}",
+                kind="转换预警",
+                headline=f"{label}可能切换：{confirmed} → {stage}",
+                lines=format_result_lines(result) + [
+                    f"状态需连续 {CONFIRM_DAYS} 天保持一致才会正式确认；"
+                    f"今天是第 {r['candidate_count']}/{CONFIRM_DAYS} 天。",
+                ],
+            )
+
+        # 连续确认 -> 正式切换并开启窗口
+        if int(r.get("candidate_count") or 0) >= CONFIRM_DAYS:
+            old = confirmed
+            until = today + timedelta(days=WINDOW_DAYS)
+            r.update({
+                "confirmed": stage,
+                "confirmed_since": today.isoformat(),
+                "confirmed_score": score,
+                "candidate": None,
+                "candidate_count": 0,
+                "candidate_since": None,
+                "warning_for": None,
+                "window_until": until.isoformat(),
+                "window_week_sent": 0,
+            })
+            history.append({
+                "date": today.isoformat(), "region": region_key,
+                "from": old, "to": stage, "score": score, "event": "confirm",
+            })
+            transition_today = True
+            add_alert(
+                alerts, region_key,
+                short=f"{label}转换 {old}→{stage}",
+                kind="转换确认",
+                headline=f"{label}转换确认：{old} → {stage}",
+                lines=format_result_lines(result) + [
+                    f"已连续 {CONFIRM_DAYS} 天确认，转换窗口开启：未来 4 周每周复述一次"
+                    f"（至 {until.isoformat()}）。",
+                ],
+            )
+
+    # 鱼身三要素 2/3 预警（与阶段预警独立，每 7 天最多一次）
+    if not transition_today:
+        body_near_warning(region_key, label, result, r, today, alerts)
+
+
+def body_near_warning(region_key: str, label: str, result: dict, r: dict,
+                      today: date, alerts: list) -> None:
+    body = result.get("body")
+    if not body or body["all_confirmed"]:
+        return
+    if r.get("confirmed") == STAGE_BODY or result["stage"] == STAGE_BODY:
+        return
+    if body["confirmed_count"] != body["total"] - 1:
+        return
+    last = r.get("body_near_last")
+    if last and (today - date.fromisoformat(last)).days < 7:
+        return
+    r["body_near_last"] = today.isoformat()
+    lines = [f"鱼身三要素（{body['asset']}）：满足 {body['confirmed_count']}/{body['total']}"]
+    for c in body["checks"]:
+        mark = "[满足]" if c["confirmed"] else "[未满足]"
+        lines.append(f"  {mark} {c['label']}：{c['detail']}")
+    lines.append("距鱼身确认只差 1 项；三项同时满足后会发送转换确认提醒。")
+    add_alert(
+        alerts, region_key,
+        short=f"{label}鱼身预警 2/3",
+        kind="鱼身预警",
+        headline=f"{label}鱼身预警：三要素已满足 2/3",
+        lines=lines,
+    )
+
+
+def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tuple[str, str]:
+    stamp = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+    lines = ["投资助手 · 宏观周期提醒", f"生成时间：{stamp}（北京时间）"]
+
+    shorts: list[str] = []
+    for alert in alerts:
+        shorts.append(alert["short"])
+        lines.append("")
+        lines.append(f"【{alert['kind']}】{alert['headline']}")
+        lines.extend(alert["lines"])
+
+    lines.append("")
+    lines.append("—— 当前监控快照 ——")
+    for key, label in REGIONS:
+        res = results.get(key)
+        if not res:
+            continue
+        body = res.get("body")
+        body_note = ""
+        if body:
+            body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}"
+        lines.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}）")
+
+    if failed:
+        lines.append("")
+        lines.append("本次数据源异常：" + "、".join(sorted(set(failed))))
+
+    lines.append("")
+    lines.append("—— 说明 ——")
+    lines.append(f"阶段变化需连续 {CONFIRM_DAYS} 天一致才确认；确认后 {WINDOW_DAYS} 天内每周复述。")
+    lines.append("本邮件由 GitHub Actions 自动发送，请勿直接回复。")
+
+    subject = "[投资助手] " + ("；".join(shorts) if shorts else "宏观周期状态")
+    return subject[:120], "\n".join(lines)
+
+
+def send_email(subject: str, body_text: str) -> None:
+    host = (os.environ.get("SMTP_HOST") or "smtp.qq.com").strip()
+    port = int(os.environ.get("SMTP_PORT") or "465")
+    user = (os.environ.get("SMTP_USER") or "").strip()
+    password = os.environ.get("SMTP_PASS") or ""
+    mail_to = (os.environ.get("MAIL_TO") or user).strip()
+    mail_from = (os.environ.get("MAIL_FROM") or user).strip()
+    sender_name = os.environ.get("MAIL_NAME") or "investAssistant 周期提醒"
+
+    if not user or not password or not mail_to:
+        raise RuntimeError("缺少 SMTP_USER / SMTP_PASS / MAIL_TO 环境变量，无法发送邮件")
+
+    msg = MIMEText(body_text, "plain", "utf-8")
+    msg["Subject"] = Header(subject, "utf-8")
+    msg["From"] = formataddr((str(Header(sender_name, "utf-8")), mail_from))
+    msg["To"] = mail_to
+
+    if port == 465:
+        server = smtplib.SMTP_SSL(host, port, timeout=30, context=ssl.create_default_context())
+    else:
+        server = smtplib.SMTP(host, port, timeout=30)
+        server.starttls(context=ssl.create_default_context())
+    try:
+        server.login(user, password)
+        server.sendmail(mail_from, [mail_to], msg.as_string())
+    finally:
+        try:
+            server.quit()
+        except Exception:
+            pass
+    print(f"[mail] 已发送: {subject} -> {mail_to}")
+
+
+# ============================================================
+# 五、入口
+# ============================================================
+
+def load_json(path: Path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def save_json(path: Path, data) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+def run_test_email() -> int:
+    now = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
+    subject = "[投资助手] 邮件通道测试"
+    body = (
+        "如果你收到这封邮件，说明 GitHub Actions -> QQ 邮箱的 SMTP 通道配置正确。\n\n"
+        f"发送时间：{now}（北京时间）\n"
+        "收到后无需任何操作，等待每日 08:30 的周期监控即可。"
+    )
+    send_email(subject, body)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="investAssistant 宏观周期提醒后端")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="只抓取和计算，打印邮件内容；不发信、不写状态")
+    parser.add_argument("--test-email", action="store_true",
+                        help="发送一封测试邮件后退出")
+    args = parser.parse_args()
+
+    if args.test_email:
+        return run_test_email()
+
+    now = datetime.now(TZ)
+    today = now.date()
+    print(f"[run] {now.strftime('%Y-%m-%d %H:%M')}（北京时间） dry_run={args.dry_run}")
+
+    state = load_json(STATE_PATH, {"version": 1, "regions": {}})
+    history = load_json(HISTORY_PATH, [])
+    regions_state = state.setdefault("regions", {})
+
+    cn_series, cn_failed = fetch_cn_series()
+    us_series, us_failed = fetch_us_series()
+    series = {**cn_series, **us_series}
+    assets, asset_failed = fetch_assets()
+    failed = cn_failed + us_failed + asset_failed
+    if failed:
+        print(f"[warn] 数据源异常: {failed}", file=sys.stderr)
+
+    results: dict[str, dict] = {}
+    alerts: list[dict] = []
+    for key, label in REGIONS:
+        r = regions_state.setdefault(key, {})
+        result = compute_region(key, series, assets, r.get("confirmed"))
+        if result is None:
+            print(f"[{label}] 评分数据不足，本次跳过（不修改状态）", file=sys.stderr)
+            continue
+        results[key] = result
+        body = result.get("body")
+        body_str = f"{body['confirmed_count']}/{body['total']}" if body else "无资产数据"
+        print(f"[{label}] stage={result['stage']} score={result['score']:+d} body={body_str}")
+        process_region(key, label, result, r, today, alerts, history)
+
+    if not results:
+        print("[error] 中美评分均无法计算，视为本次运行失败", file=sys.stderr)
+        return 1
+
+    history = history[-300:]
+    state["version"] = 1
+    state["updated_at"] = now.isoformat(timespec="seconds")
+
+    if alerts:
+        subject, body = build_email(alerts, results, failed)
+        print("----- 邮件预览 -----")
+        print(subject)
+        print(body)
+        print("-------------------")
+        if not args.dry_run:
+            send_email(subject, body)
+    else:
+        print("[run] 今日无需要提醒的事件")
+
+    if args.dry_run:
+        print("[run] dry-run 结束：未写状态、未发邮件")
+        return 0
+
+    save_json(STATE_PATH, state)
+    save_json(HISTORY_PATH, history)
+    print("[run] 状态已写入")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

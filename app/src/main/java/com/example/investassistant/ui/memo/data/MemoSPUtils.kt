@@ -43,6 +43,7 @@ object MemoSPUtils {
     private const val KEY_TAGS = "tags"
     private const val KEY_SETTINGS = "settings"
     private const val KEY_ACTIVE_TAGS = "active_tags"
+    private const val KEY_SITUATION_CHECK_DATE = "situation_check_date"
 
     private lateinit var sp: SharedPreferences
     private val gson = Gson()
@@ -108,6 +109,16 @@ object MemoSPUtils {
 
     fun saveSettings(settings: MemoSettings) {
         sp.edit().putString(KEY_SETTINGS, gson.toJson(settings)).apply()
+    }
+
+    // ===== 月度情境检查提醒：上次提醒日期（yyyy-MM-dd，用于去重） =====
+
+    fun getSituationCheckDate(): String = runCatching {
+        sp.getString(KEY_SITUATION_CHECK_DATE, "") ?: ""
+    }.getOrDefault("")
+
+    fun saveSituationCheckDate(date: String) {
+        sp.edit().putString(KEY_SITUATION_CHECK_DATE, date).apply()
     }
 
     // ===== 备份 =====

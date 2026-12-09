@@ -1,0 +1,60 @@
+name: 宏观周期提醒
+
+on:
+  schedule:
+    # 每天 00:30 UTC = 北京时间 08:30
+    # GitHub 定时任务在高峰期可能延迟几十分钟到数小时，日频数据无影响
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只抓取并打印邮件内容（不发信、不写状态）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macro-alert
+  cancel-in-progress: false
+
+jobs:
+  macro-alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run macro alert
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            python backend/macro_alert.py --dry-run
+          else
+            python backend/macro_alert.py
+          fi
+
+      - name: Persist state
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backend/state.json backend/history.json
+          if git diff --cached --quiet; then
+            echo "状态无变化，跳过提交"
+          else
+            git commit -m "chore(backend): macro alert state $(date -u +%F)"
+            git push
+          fi

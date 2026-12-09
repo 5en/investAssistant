@@ -2,6 +2,7 @@ package com.example.investassistant.ui.compose.memo
 
 import android.app.AlarmManager
 import android.app.TimePickerDialog
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -68,9 +69,67 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.investassistant.ui.memo.MemoViewModel
 import com.example.investassistant.ui.memo.data.Tag
+import com.example.investassistant.ui.memo.notif.DailyAlarm
 import com.example.investassistant.ui.memo.notif.ReviewNotifier
 import com.example.investassistant.ui.theme.BrandGreen
 import java.util.Locale
+
+/** 尝试打开各厂商的自启动/后台运行设置页；找不到则退回应用详情页并提示 */
+private fun openAutostartSettings(context: Context) {
+    val candidates = listOf(
+        ComponentName(
+            "com.coloros.safecenter",
+            "com.coloros.safecenter.permission.startup.StartupAppListActivity"
+        ),
+        ComponentName(
+            "com.oplus.safecenter",
+            "com.oplus.safecenter.permission.startup.StartupAppListActivity"
+        ),
+        ComponentName(
+            "com.miui.securitycenter",
+            "com.miui.permcenter.autostart.AutoStartManagementActivity"
+        ),
+        ComponentName(
+            "com.vivo.permissionmanager",
+            "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"
+        ),
+        ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+        ComponentName(
+            "com.huawei.systemmanager",
+            "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
+        ),
+        ComponentName(
+            "com.huawei.systemmanager",
+            "com.huawei.systemmanager.optimize.process.ProtectActivity"
+        ),
+        ComponentName(
+            "com.hihonor.systemmanager",
+            "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
+        ),
+        ComponentName("com.meizu.safe", "com.meizu.safe.permission.SmartBGActivity")
+    )
+    val launched = candidates.any { component ->
+        runCatching {
+            context.startActivity(
+                Intent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+    }
+    if (launched) return
+    runCatching {
+        context.startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            )
+        )
+    }
+    Toast.makeText(
+        context,
+        "未找到自启动设置页，请在系统设置的应用管理里允许本应用自启动/后台运行",
+        Toast.LENGTH_LONG
+    ).show()
+}
 
 /** 设置页：提醒配置、权限状态、情境标签管理、数据备份 */
 @Composable
@@ -78,21 +137,24 @@ fun SettingsScreen(viewModel: MemoViewModel) {
     val context = LocalContext.current
     val settings = viewModel.settings
 
-    val hasNotifPermission = remember { ReviewNotifier.canNotify(context) }
-    val exactAlarmGranted = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    fun canScheduleExact(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
                 .canScheduleExactAlarms()
-        } else true
-    }
     fun isBatteryExempt(): Boolean =
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
             .isIgnoringBatteryOptimizations(context.packageName)
 
-    // 从系统设置返回前台时重新检测，避免 remember 缓存导致状态不刷新
+    var hasNotifPermission by remember { mutableStateOf(ReviewNotifier.canNotify(context)) }
+    var exactAlarmGranted by remember { mutableStateOf(canScheduleExact()) }
     var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
+
+    // 从系统设置返回前台时重新检测所有权限，并按最新状态重排主/备闹钟
     LifecycleResumeEffect(Unit) {
+        hasNotifPermission = ReviewNotifier.canNotify(context)
+        exactAlarmGranted = canScheduleExact()
         batteryExempt = isBatteryExempt()
+        runCatching { DailyAlarm.schedule(context) }
         onPauseOrDispose { }
     }
 
@@ -161,6 +223,16 @@ fun SettingsScreen(viewModel: MemoViewModel) {
 
         // ===== 提醒 =====
         SettingsSection("提醒") {
+            if (settings.notificationsEnabled &&
+                (!hasNotifPermission || !exactAlarmGranted || !batteryExempt)
+            ) {
+                Text(
+                    "有权限未开启，每日提醒可能被系统延迟或吞掉，请逐项开启下方标红项",
+                    fontSize = 12.sp,
+                    color = Color(0xFFC62828),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
             SettingsRow(title = "通知提醒") {
                 Switch(
                     checked = settings.notificationsEnabled,
@@ -246,6 +318,13 @@ fun SettingsScreen(viewModel: MemoViewModel) {
                     }
                 }
             ) { StatusDot(batteryExempt) }
+            SettingsRow(
+                title = "后台运行（自启动）",
+                subtitle = "允许本应用自启动与后台活动；系统不支持状态查询，需手动确认",
+                onClick = { openAutostartSettings(context) }
+            ) {
+                Text("去设置", fontSize = 13.sp, color = BrandGreen)
+            }
         }
 
         // ===== 情境标签 =====
