@@ -63,6 +63,7 @@ DAY_MS = 24 * 60 * 60 * 1000
 REGIONS = (("cn", "中国"), ("us", "美国"))
 CONFIRM_DAYS = 3  # 候选阶段连续一致天数
 BODY_WEAK_DAYS = 2  # 已确认鱼身后，某要素连续不满足多少天触发"鱼身走弱"预警（早于 3 天转换确认）
+SCORE_EXTREME = 4  # 8 信号总分绝对值达到该值触发"强信号"共振提醒（提前指标，每段行情一次）
 WINDOW_DAYS = 28  # 转换确认后的复述窗口
 WEEKLY_THRESHOLDS = (7, 14, 21, 28)  # 窗口内各次复述的天数阈值
 SOURCE_ALERT_DAYS = 3  # 数据源连续失败多少天后开始发"数据管道异常"提醒
@@ -859,6 +860,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
     if r.get("last_run_date") == today.isoformat():
         print(f"[{label}] 今日已处理过，跳过")
         return
+    prev_score = r.get("latest_score")
     r["last_run_date"] = today.isoformat()
     r["latest_stage"] = result["stage"]
     r["latest_score"] = result["score"]
@@ -880,6 +882,8 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
             "window_until": None,
             "window_week_sent": 0,
         })
+        # 基线当天不补发强信号提醒，记录当前极端状态即可
+        r["score_extreme_sign"] = extreme_sign_of(score) or None
         history.append({
             "date": today.isoformat(), "region": region_key,
             "from": None, "to": stage, "score": score, "event": "baseline",
@@ -1005,6 +1009,72 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
 
     # 已确认鱼身后某要素持续走弱 -> 提前预警（早于 3 天转换确认，按天计数）
     body_weak_warning(region_key, label, result, r, today, alerts)
+
+    # 8 信号极端共振（±SCORE_EXTREME）-> 强信号提醒（提前指标，每段行情只发一次）
+    score_extreme_warning(region_key, label, result, r, today, alerts, prev_score)
+
+
+def extreme_sign_of(score) -> int:
+    """+1 / -1 表示得分处于正向 / 负向极端，0 表示未达阈值。"""
+    if not isinstance(score, int):
+        return 0
+    if score >= SCORE_EXTREME:
+        return 1
+    if score <= -SCORE_EXTREME:
+        return -1
+    return 0
+
+
+def score_extreme_warning(region_key: str, label: str, result: dict, r: dict,
+                          today: date, alerts: list, prev_score) -> None:
+    """8 信号总分达到 ±SCORE_EXTREME 时提醒：多信号共振属提前指标。
+
+    与阶段状态机独立：阶段转换提醒仍按 预警→确认→复述 的节奏；
+    本提醒处理"阶段不变、但强度继续强化"的场景（如已鱼头区域 +2 → +5）。
+    同一段极端行情（符号不变）只发一次，回落至阈值内即重置，再次冲上会再提醒。
+    """
+    score = result["score"]
+    sign = extreme_sign_of(score)
+    if sign == 0:
+        r["score_extreme_sign"] = None
+        r["score_extreme_since"] = None
+        return
+    if "score_extreme_sign" not in r:
+        # 功能上线后的首次运行：按上次分数推断是否已在同一段行情内，避免补发历史提醒
+        r["score_extreme_sign"] = extreme_sign_of(prev_score) or None
+    if r.get("score_extreme_sign") == sign:
+        return
+    r["score_extreme_sign"] = sign
+    r["score_extreme_since"] = today.isoformat()
+
+    direction = "正向" if sign > 0 else "负向"
+    lines = [f"当前判定：{result['stage']}（总分 {score:+d}）"]
+    for c in result["checks"]:
+        if c["triggered"]:
+            lines.append(f"  [触发] {c['label']}：{c['detail']}")
+    body = result.get("body")
+    if body:
+        lines.append(f"鱼身三要素（{body['asset']}）：满足 {body['confirmed_count']}/{body['total']}")
+    if sign > 0:
+        lines.append("强信号含义：多项底部信号共振，属提前指标——周期大概率处在 "
+                     "中性 → 偏鱼头 → 鱼头区域 的推进通道中，下一步观察鱼身三要素能否齐备"
+                     "（齐备后走鱼身确认流程）。")
+    else:
+        lines.append("强信号含义：多项顶部信号共振，属提前指标——周期大概率处在 "
+                     "偏鱼尾 → 鱼尾风险区 的下行通道中，需警惕提前进入防守状态。")
+    lines.append("建议：强信号是提前量而非确认，持仓纪律不变——仍按当前阶段/观察期上限执行，"
+                 "不因共振提前重仓或清仓；等阶段确认与鱼身要素给出正式信号。")
+    pos = result_position_text(result)
+    if pos:
+        lines.append(f"建议持仓：{pos}")
+    add_alert(
+        alerts, region_key,
+        short=f"{label}强信号 {direction}共振（{score:+d}）",
+        kind="强信号",
+        headline=f"{label}强信号预警：总分 {score:+d}，"
+                 f"{'底部' if sign > 0 else '顶部'}信号共振",
+        lines=lines,
+    )
 
 
 def body_weak_warning(region_key: str, label: str, result: dict, r: dict,
@@ -1236,12 +1306,13 @@ KIND_TAG = {
     "窗口结束": "转换窗口结束",
     "鱼身预警": "鱼身临界预警",
     "鱼身走弱": "鱼身走弱预警",
+    "强信号": "强信号预警",
     "数据异常": "数据源异常",
     "每周报告": "每周报告",
 }
 # 一封邮件含多类提醒时，取优先级最高的类型作为主题标签
-KIND_PRIORITY = ("转换确认", "转换预警", "鱼身走弱", "数据异常", "鱼身预警",
-                 "窗口结束", "周度复述", "每周报告", "监控启动")
+KIND_PRIORITY = ("转换确认", "转换预警", "鱼身走弱", "数据异常", "强信号",
+                 "鱼身预警", "窗口结束", "周度复述", "每周报告", "监控启动")
 
 
 def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tuple[str, str]:
