@@ -271,6 +271,9 @@ private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfir
     val bodyConfirmed = bodyConfirm?.allConfirmed == true
     val effectiveStage = if (bodyConfirmed) "鱼身" else score.verdict
     val positionParts = suggestedPositionParts(effectiveStage)
+    // 鱼身观察期：要素满足但缺 1 项（2/3），提示已确认鱼身后走弱时的降档动作
+    val bodyWeak = bodyConfirm != null && !bodyConfirm.allConfirmed &&
+        bodyConfirm.confirmedCount == bodyConfirm.totalCount - 1
     val color = when {
         bodyConfirmed -> SecondaryOrange
         score.totalScore >= 1 -> BullRed
@@ -317,6 +320,15 @@ private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfir
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = color
+            )
+        }
+        if (bodyWeak) {
+            Text(
+                "鱼身观察期：若已确认鱼身且要素走弱，先降档至 $BODY_WEAK_POSITION_PARTS/30 份（5 成），" +
+                    "分批减仓（如分 2~3 笔）；要素修复则维持鱼身",
+                fontSize = 10.sp,
+                lineHeight = 15.sp,
+                color = SecondaryOrange
             )
         }
         BodyConfirmSection(bodyConfirm, bodyConfirmed)

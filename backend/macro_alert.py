@@ -80,6 +80,7 @@ STAGE_POSITION = {
     "鱼头区域": 15,
     STAGE_BODY: 30,
 }
+BODY_WEAK_POSITION = 15  # 鱼身观察期（已确认鱼身后要素走弱）：先降档至 5 成、分批卖出
 
 
 # ============================================================
@@ -644,6 +645,13 @@ def position_text(stage: str) -> str | None:
     return f"{parts}/{TOTAL_PARTS} 份（约 {parts * 10 // TOTAL_PARTS} 成）"
 
 
+def result_position_text(result: dict) -> str | None:
+    """按判定结果给建议持仓文案；鱼身观察期（已确认鱼身但要素走弱）按降档档位展示。"""
+    if result.get("observed"):
+        return f"{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份（约 5 成 · 鱼身观察期）"
+    return position_text(result["stage"])
+
+
 # ---------- 鱼身三要素（MacroBodyConfirm.kt） ----------
 
 def easing_check(series: dict[str, list], region: str) -> dict:
@@ -774,6 +782,8 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
     score = sum(c["score"] for c in checks if c["triggered"])
     score_stage, advice = verdict_of(score)
     body = body_confirm(series, assets, region)
+    # 鱼身观察期：已确认鱼身、但当前要素不全（走弱待确认），先降档 5 成观察
+    observed = confirmed_stage == STAGE_BODY and body is not None and not body["all_confirmed"]
 
     if body and body["all_confirmed"]:
         stage = STAGE_BODY
@@ -783,6 +793,12 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
         # 资产数据缺失时，不因数据缺口把"鱼身"误判为退出
         stage = STAGE_BODY
         advice = "维持鱼身判定（资产数据暂缺，三要素暂无法复核），待数据恢复后重新评估"
+    elif observed:
+        stage = score_stage
+        advice = (f"鱼身观察期（{body['confirmed_count']}/{body['total']} 要素满足）："
+                  f"先降档至 5 成（{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份），"
+                  "建议分批卖出（如分 2~3 笔）；"
+                  f"连续 {CONFIRM_DAYS} 天未修复将确认切换，届时按新阶段持仓落位；要素修复则维持鱼身")
     else:
         stage = score_stage
 
@@ -793,6 +809,8 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
         "checks": checks,
         "body": body,
         "advice": advice,
+        "observed": observed,
+        "position_parts": BODY_WEAK_POSITION if observed else STAGE_POSITION.get(stage),
     }
 
 
@@ -818,7 +836,7 @@ def format_result_lines(result: dict) -> list[str]:
                 f"（{result['score_stage']}），量价与宏观信号背离，请结合基本面谨慎确认"
             )
     lines.append(f"建议：{result['advice']}")
-    pos = position_text(result["stage"])
+    pos = result_position_text(result)
     if pos:
         lines.append(f"建议持仓：{pos}")
     return lines
@@ -911,7 +929,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                         f"自 {r['confirmed_since']} 确认转换，当前仍为 {stage}"
                         f"（最新总分 {score:+d}）。",
                         f"建议：{result['advice']}",
-                        *([f"建议持仓：{position_text(stage)}"] if position_text(stage) else []),
+                        *([f"建议持仓：{pos}"] if (pos := result_position_text(result)) else []),
                         "窗口期结束后不再重复提醒；下一次提醒取决于阶段是否再次变化。",
                     ],
                 )
@@ -963,12 +981,19 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                 "from": old, "to": stage, "score": score, "event": "confirm",
             })
             transition_today = True
+            # 确认邮件按"切换后"视角展示：观察期结束，持仓落位到新阶段（如 12/30）
+            confirm_result = result
+            if result.get("observed"):
+                confirm_result = dict(result)
+                confirm_result["observed"] = False
+                confirm_result["position_parts"] = STAGE_POSITION.get(stage)
+                confirm_result["advice"] = verdict_of(score)[1]
             add_alert(
                 alerts, region_key,
                 short=f"{label}转换 {old}→{stage}",
                 kind="转换确认",
                 headline=f"{label}转换确认：{old} → {stage}",
-                lines=format_result_lines(result) + [
+                lines=format_result_lines(confirm_result) + [
                     f"已连续 {CONFIRM_DAYS} 天确认，转换窗口开启：未来 4 周每周复述一次"
                     f"（至 {until.isoformat()}）。",
                 ],
@@ -1019,8 +1044,9 @@ def body_weak_warning(region_key: str, label: str, result: dict, r: dict,
     lines.append(f"「{names}」已连续 {BODY_WEAK_DAYS} 天不满足，鱼身稳定性下降；"
                  f"若继续不修复，连续 {CONFIRM_DAYS} 天后将正式确认阶段切换"
                  f"（{STAGE_BODY} → {result['stage']}）。")
-    lines.append(f"建议：按仓位纪律考虑先降档至 5 成（15/{TOTAL_PARTS} 份）；"
-                 "要素修复则维持鱼身，确认切换后按新阶段建议持仓执行。")
+    lines.append(f"建议：按仓位纪律先降档至 5 成（{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份），"
+                 "建议分批卖出（如分 2~3 笔）；要素修复则维持鱼身，"
+                 "确认切换后按新阶段建议持仓落位。")
     add_alert(
         alerts, region_key,
         short=f"{label}鱼身走弱预警",
@@ -1050,7 +1076,7 @@ def body_near_warning(region_key: str, label: str, result: dict, r: dict,
     missing = "、".join(c["label"] for c in body["checks"] if not c["confirmed"])
     lines.append(f"距鱼身只差 1 项：「{missing}」")
     lines.append("建议：紧盯该项的周度变化；三项齐备后将进入鱼身确认流程（连续 3 天），确认当天会发送提醒。")
-    pos = position_text(result["stage"])
+    pos = result_position_text(result)
     if pos:
         lines.append(f"当前阶段（{result['stage']}）建议持仓：{pos}")
     add_alert(
@@ -1153,7 +1179,7 @@ def weekly_report(state: dict, results: dict, history: list,
         if r.get("candidate") and int(r.get("candidate_count") or 0) > 0:
             lines.append(f"  进行中候选：{r['candidate']}"
                          f"（{r['candidate_count']}/{CONFIRM_DAYS} 天）")
-        pos = position_text(res["stage"])
+        pos = result_position_text(res)
         if pos:
             lines.append(f"  建议持仓：{pos}")
         lines.append(f"  建议：{res['advice']}")
@@ -1234,8 +1260,13 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
             continue
         body = res.get("body")
         body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}" if body else ""
-        parts = STAGE_POSITION.get(res["stage"])
-        pos_note = f"，建议 {parts}/{TOTAL_PARTS} 份" if parts is not None else ""
+        parts = res.get("position_parts")
+        if parts is None:
+            pos_note = ""
+        elif res.get("observed"):
+            pos_note = f"，建议 {parts}/{TOTAL_PARTS} 份（观察期）"
+        else:
+            pos_note = f"，建议 {parts}/{TOTAL_PARTS} 份"
         snapshot.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}{pos_note}）")
 
     # ① 本次要点（主要信息在前）

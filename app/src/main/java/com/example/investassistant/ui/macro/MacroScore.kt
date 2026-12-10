@@ -234,3 +234,6 @@ fun suggestedPositionParts(stage: String): Int? = when (stage) {
     "鱼身" -> 30
     else -> null
 }
+
+/** 鱼身观察期（已确认鱼身后要素走弱）：先降档至 5 成，分批减仓 */
+const val BODY_WEAK_POSITION_PARTS = 15
