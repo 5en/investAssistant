@@ -14,6 +14,10 @@ on:
         description: "只抓取并打印邮件内容（不发信、不写状态）"
         type: boolean
         default: false
+      test_email:
+        description: "只发送一封测试邮件（验证 SMTP 配置，不抓数、不写状态）"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -43,14 +47,16 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
         run: |
-          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+          if [[ "${{ inputs.test_email }}" == "true" ]]; then
+            python backend/macro_alert.py --test-email
+          elif [[ "${{ inputs.dry_run }}" == "true" ]]; then
             python backend/macro_alert.py --dry-run
           else
             python backend/macro_alert.py
           fi
 
       - name: Persist state
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && !inputs.test_email }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
