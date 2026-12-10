@@ -62,6 +62,7 @@ DAY_MS = 24 * 60 * 60 * 1000
 
 REGIONS = (("cn", "中国"), ("us", "美国"))
 CONFIRM_DAYS = 3  # 候选阶段连续一致天数
+BODY_WEAK_DAYS = 2  # 已确认鱼身后，某要素连续不满足多少天触发"鱼身走弱"预警（早于 3 天转换确认）
 WINDOW_DAYS = 28  # 转换确认后的复述窗口
 WEEKLY_THRESHOLDS = (7, 14, 21, 28)  # 窗口内各次复述的天数阈值
 SOURCE_ALERT_DAYS = 3  # 数据源连续失败多少天后开始发"数据管道异常"提醒
@@ -193,12 +194,20 @@ def points_from_rows(rows: list[dict] | None, date_field: str, value_field: str,
 # ============================================================
 
 def fetch_cn_series() -> tuple[dict[str, list], list[str]]:
-    """中国指标：PMI(制造业)、CPI、M2、LPR、10Y 国债、城镇调查失业率（可选源）。"""
+    """中国指标：PMI(制造业)、CPI、M2、LPR、10Y 国债、城镇调查失业率（可选源）。
+
+    PMI / CPI / M2 主源为东财 datacenter，失败时切换统计局备源；
+    LPR / 10Y 国债暂无可靠备源（统计局不发布 LPR），维持东财单源。
+    """
     series: dict[str, list] = {}
     failed: list[str] = []
 
     rows = parse_rows(http_get(datacenter_url("RPT_ECONOMY_PMI", page_size=300)))
     pts = points_from_rows(rows, "REPORT_DATE", "MAKE_INDEX")
+    if not pts:
+        pts = fetch_nbs_indicator("A0B01", ("制造业采购经理指数",)) or []
+        if pts:
+            print("[info] 中国 PMI 主源（东财）失败，已切换统计局备源", file=sys.stderr)
     if pts:
         series["cn_pmi_mfg"] = pts
     else:
@@ -206,6 +215,12 @@ def fetch_cn_series() -> tuple[dict[str, list], list[str]]:
 
     rows = parse_rows(http_get(datacenter_url("RPT_ECONOMY_CPI", page_size=300)))
     pts = points_from_rows(rows, "REPORT_DATE", "NATIONAL_SAME")
+    if not pts:
+        # 统计局口径为"上年同月=100"的指数，减 100 得同比%
+        pts = fetch_nbs_indicator("A0101", ("全国居民消费价格指数", "上年同月"),
+                                  transform=lambda v: v - 100) or []
+        if pts:
+            print("[info] 中国 CPI 主源（东财）失败，已切换统计局备源", file=sys.stderr)
     if pts:
         series["cn_cpi"] = pts
     else:
@@ -213,6 +228,11 @@ def fetch_cn_series() -> tuple[dict[str, list], list[str]]:
 
     rows = parse_rows(http_get(datacenter_url("RPT_ECONOMY_CURRENCY_SUPPLY", page_size=300)))
     pts = points_from_rows(rows, "REPORT_DATE", "BASIC_CURRENCY_SAME")
+    if not pts:
+        # 统计局 M2 同比增速（%）
+        pts = fetch_nbs_indicator("A0D0", ("M2", "同比增长")) or []
+        if pts:
+            print("[info] 中国 M2 主源（东财）失败，已切换统计局备源", file=sys.stderr)
     if pts:
         series["cn_m2"] = pts
     else:
@@ -265,8 +285,11 @@ def fetch_us_series() -> tuple[dict[str, list], list[str]]:
     return series, failed
 
 
-def fetch_nbs_unemployment() -> list[tuple[int, float]] | None:
-    """国家统计局城镇调查失业率（需要先取 Cookie，WAF 环境可能失败，失败返回 None）。"""
+def nbs_query(valuecode: str) -> list[tuple[int, float, str]] | None:
+    """国家统计局 easyquery 通用查询：返回 [(ts, value, 指标名)]。
+
+    需要先取 Cookie；WAF/代理环境下可能失败，任何异常一律返回 None。
+    """
     try:
         req = urllib.request.Request(
             "https://data.stats.gov.cn/easyquery.htm?cn=A01",
@@ -280,7 +303,7 @@ def fetch_nbs_unemployment() -> list[tuple[int, float]] | None:
                     cookies.append(part)
         if not cookies:
             return None
-        dfwds = urllib.parse.quote('[{"wdcode":"zb","valuecode":"A0203"}]', safe="")
+        dfwds = urllib.parse.quote(json.dumps([{"wdcode": "zb", "valuecode": valuecode}]), safe="")
         k1 = int(time.time() * 1000)
         url = (
             "https://data.stats.gov.cn/easyquery.htm?m=QueryData&dbcode=hgyd"
@@ -299,28 +322,52 @@ def fetch_nbs_unemployment() -> list[tuple[int, float]] | None:
         for wd in returndata.get("wdnodes") or []:
             if wd.get("wdcode") == "zb":
                 for node in wd.get("nodes") or []:
-                    zb_names[node.get("code")] = node.get("name")
+                    zb_names[node.get("code")] = node.get("name") or ""
 
-        pts: list[tuple[int, float]] = []
+        rows: list[tuple[int, float, str]] = []
         for dn in returndata.get("datanodes") or []:
             code = dn.get("code") or ""
             parts = code.split("_sj.")
             if len(parts) != 2:
                 continue
             zb_code = parts[0].removeprefix("zb.")
-            if (zb_names.get(zb_code) or "").strip() != "全国城镇调查失业率":
-                continue
             ts = parse_compact_month(parts[1])
             value = to_float((dn.get("data") or {}).get("data"))
             if ts is None or value is None:
                 continue
-            pts.append((ts, value))
-        if not pts:
-            return None
-        pts.sort(key=lambda p: p[0])
-        return pts[-120:]
-    except Exception:  # noqa: BLE001 - 可选源，任何异常都降级
+            rows.append((ts, value, zb_names.get(zb_code, "")))
+        return rows or None
+    except Exception:  # noqa: BLE001 - 数据源不可用一律降级
         return None
+
+
+def fetch_nbs_indicator(valuecode: str, name_contains: tuple[str, ...],
+                        transform=None, limit: int = 300) -> list[tuple[int, float]] | None:
+    """按指标名过滤统计局序列（备源用）；失败返回 None。"""
+    rows = nbs_query(valuecode)
+    if not rows:
+        return None
+    pts: list[tuple[int, float]] = []
+    for ts, value, name in rows:
+        if not all(k in name for k in name_contains):
+            continue
+        pts.append((ts, transform(value) if transform else value))
+    if not pts:
+        return None
+    pts.sort(key=lambda p: p[0])
+    return pts[-limit:]
+
+
+def fetch_nbs_unemployment() -> list[tuple[int, float]] | None:
+    """国家统计局城镇调查失业率（复用 nbs_query；失败静默返回 None）。"""
+    rows = nbs_query("A0203")
+    if not rows:
+        return None
+    pts = sorted((ts, value) for ts, value, name in rows
+                 if name.strip() == "全国城镇调查失业率")
+    if not pts:
+        return None
+    return pts[-120:]
 
 
 def _asset_trades(items: list, date_idx: int, close_idx: int, vol_idx: int) -> list[dict] | None:
@@ -764,6 +811,12 @@ def format_result_lines(result: dict) -> list[str]:
         for c in body["checks"]:
             mark = "[满足]" if c["confirmed"] else "[未满足]"
             lines.append(f"  {mark} {c['label']}：{c['detail']}")
+        # 与 App 宏观页的背离警示对齐：鱼身确认但 8 信号总分 ≤ -2
+        if body["all_confirmed"] and result["score"] <= -2:
+            lines.append(
+                f"⚠ 背离警示：鱼身确认但 8 信号总分 {result['score']:+d}"
+                f"（{result['score_stage']}），量价与宏观信号背离，请结合基本面谨慎确认"
+            )
     lines.append(f"建议：{result['advice']}")
     pos = position_text(result["stage"])
     if pos:
@@ -925,6 +978,57 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
     if not transition_today:
         body_near_warning(region_key, label, result, r, today, alerts)
 
+    # 已确认鱼身后某要素持续走弱 -> 提前预警（早于 3 天转换确认，按天计数）
+    body_weak_warning(region_key, label, result, r, today, alerts)
+
+
+def body_weak_warning(region_key: str, label: str, result: dict, r: dict,
+                      today: date, alerts: list) -> None:
+    """鱼身走弱预警：已确认鱼身，某要素连续 BODY_WEAK_DAYS 天不满足 -> 提醒考虑降档。
+
+    每段走弱只提醒一次（计数达到阈值当天）；要素恢复即清零，再次走坏可再次提醒。
+    资产数据缺失时不计数也不清零（与"维持鱼身判定"的降级逻辑一致）。
+    """
+    if r.get("confirmed") != STAGE_BODY:
+        r["body_weak"] = {}
+        return
+    body = result.get("body")
+    if not body or body["all_confirmed"]:
+        if body and body["all_confirmed"]:
+            r["body_weak"] = {}
+        return
+
+    counts: dict[str, int] = r.setdefault("body_weak", {})
+    broken: list[dict] = []
+    for c in body["checks"]:
+        key = c["label"]
+        if c["confirmed"]:
+            counts.pop(key, None)
+            continue
+        counts[key] = int(counts.get(key) or 0) + 1
+        if counts[key] == BODY_WEAK_DAYS:
+            broken.append(c)
+    if not broken:
+        return
+
+    names = "、".join(c["label"] for c in broken)
+    lines = [f"鱼身三要素（{body['asset']}）：满足 {body['confirmed_count']}/{body['total']}"]
+    for c in body["checks"]:
+        mark = "[满足]" if c["confirmed"] else "[未满足]"
+        lines.append(f"  {mark} {c['label']}：{c['detail']}")
+    lines.append(f"「{names}」已连续 {BODY_WEAK_DAYS} 天不满足，鱼身稳定性下降；"
+                 f"若继续不修复，连续 {CONFIRM_DAYS} 天后将正式确认阶段切换"
+                 f"（{STAGE_BODY} → {result['stage']}）。")
+    lines.append(f"建议：按仓位纪律考虑先降档至 5 成（15/{TOTAL_PARTS} 份）；"
+                 "要素修复则维持鱼身，确认切换后按新阶段建议持仓执行。")
+    add_alert(
+        alerts, region_key,
+        short=f"{label}鱼身走弱预警",
+        kind="鱼身走弱",
+        headline=f"{label}鱼身走弱预警：「{names}」连续 {BODY_WEAK_DAYS} 天不满足",
+        lines=lines,
+    )
+
 
 def body_near_warning(region_key: str, label: str, result: dict, r: dict,
                       today: date, alerts: list) -> None:
@@ -1018,6 +1122,10 @@ def weekly_report(state: dict, results: dict, history: list,
             continue
         lines.append("")
         lines.append(f"■ {label}：{res['stage']}（总分 {res['score']:+d}）")
+        prev_score = r.get("week_score")
+        if isinstance(prev_score, int):
+            lines.append(f"  总分环比：{prev_score:+d} → {res['score']:+d}"
+                         f"（{res['score'] - prev_score:+d}）")
         for c in res.get("checks") or []:
             mark = "[触发]" if c["triggered"] else "[未触发]"
             lines.append(f"  {mark} {c['label']}：{c['detail']}")
@@ -1028,8 +1136,16 @@ def weekly_report(state: dict, results: dict, history: list,
             for c in body["checks"]:
                 mark = "[满足]" if c["confirmed"] else "[未满足]"
                 lines.append(f"    {mark} {c['label']}：{c['detail']}")
+            # 与 App 对齐：鱼身确认但 8 信号总分 ≤ -2 时提示背离
+            if body["all_confirmed"] and res["score"] <= -2:
+                lines.append(f"  ⚠ 背离警示：鱼身确认但 8 信号总分 {res['score']:+d}"
+                             f"（{res['score_stage']}），请结合基本面谨慎确认")
         else:
             lines.append("  鱼身三要素：资产数据不足，未计算")
+        prev_body = r.get("week_body")
+        if isinstance(prev_body, int):
+            cur_txt = f"{body['confirmed_count']}/{body['total']}" if body else "本次未计算"
+            lines.append(f"  三要素环比：{prev_body}/3 → {cur_txt}")
         state_line = f"  已确认阶段：{r.get('confirmed')}（自 {r.get('confirmed_since')}）"
         if r.get("window_until"):
             state_line += f"，转换窗口至 {r['window_until']}"
@@ -1041,13 +1157,25 @@ def weekly_report(state: dict, results: dict, history: list,
         if pos:
             lines.append(f"  建议持仓：{pos}")
         lines.append(f"  建议：{res['advice']}")
+        # 存本周快照，供下周报告做环比
+        r["week_score"] = res["score"]
+        r["week_body"] = body["confirmed_count"] if body else None
+
+    names = {"cn": "中国", "us": "美国"}
+    recent_confirms = [h for h in history if h.get("event") == "confirm"][-5:]
+    if recent_confirms:
+        lines.append("")
+        lines.append(f"最近 {len(recent_confirms)} 次转换：")
+        for h in reversed(recent_confirms):
+            score_note = f"（{h['score']:+d} 分）" if isinstance(h.get("score"), int) else ""
+            lines.append(f"  {h.get('date')} {names.get(h.get('region'), h.get('region'))}："
+                         f"{h.get('from')} → {h.get('to')}{score_note}")
 
     week_events = [
         h for h in history
         if h.get("event") == "confirm" and str(h.get("date", "")) >= week_start.isoformat()
     ]
     if week_events:
-        names = {"cn": "中国", "us": "美国"}
         lines.append("")
         lines.append("本周已确认的转换：")
         for h in week_events:
@@ -1081,11 +1209,12 @@ KIND_TAG = {
     "周度复述": "每周复述",
     "窗口结束": "转换窗口结束",
     "鱼身预警": "鱼身临界预警",
+    "鱼身走弱": "鱼身走弱预警",
     "数据异常": "数据源异常",
     "每周报告": "每周报告",
 }
 # 一封邮件含多类提醒时，取优先级最高的类型作为主题标签
-KIND_PRIORITY = ("转换确认", "转换预警", "数据异常", "鱼身预警",
+KIND_PRIORITY = ("转换确认", "转换预警", "鱼身走弱", "数据异常", "鱼身预警",
                  "窗口结束", "周度复述", "每周报告", "监控启动")
 
 
