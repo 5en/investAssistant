@@ -1078,6 +1078,10 @@ def main() -> int:
     state = load_json(STATE_PATH, {"version": 1, "regions": {}})
     history = load_json(HISTORY_PATH, [])
     regions_state = state.setdefault("regions", {})
+    # 双定时兜底下，同日第二次运行若无事发生则不写状态（避免只改时间戳的空提交）
+    state_snap = json.dumps({k: v for k, v in state.items() if k != "updated_at"},
+                            sort_keys=True, ensure_ascii=False)
+    history_snap = json.dumps(history, sort_keys=True, ensure_ascii=False)
 
     cn_series, cn_failed = fetch_cn_series()
     us_series, us_failed = fetch_us_series()
@@ -1124,6 +1128,13 @@ def main() -> int:
 
     if args.dry_run:
         print("[run] dry-run 结束：未写状态、未发邮件")
+        return 0
+
+    new_state_snap = json.dumps({k: v for k, v in state.items() if k != "updated_at"},
+                                sort_keys=True, ensure_ascii=False)
+    new_history_snap = json.dumps(history, sort_keys=True, ensure_ascii=False)
+    if new_state_snap == state_snap and new_history_snap == history_snap:
+        print("[run] 状态无变化（今日已处理过），跳过写入")
         return 0
 
     save_json(STATE_PATH, state)
