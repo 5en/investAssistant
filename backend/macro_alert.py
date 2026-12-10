@@ -961,6 +961,66 @@ def update_source_health(state: dict, failed: list, today: date, alerts: list) -
     )
 
 
+def weekly_report(state: dict, results: dict, history: list,
+                  today: date, alerts: list) -> None:
+    """每周心跳报告：本周第一次成功运行时发送（通常是周一早上），
+    万一周一被 GitHub 丢弃则顺延到本周下一成功日，确保每周必达。"""
+    week_start = today - timedelta(days=today.weekday())
+    if state.get("last_weekly_report") == week_start.isoformat():
+        return
+    state["last_weekly_report"] = week_start.isoformat()
+
+    regions_state = state.get("regions") or {}
+    lines: list[str] = []
+    for key, label in REGIONS:
+        res = results.get(key)
+        r = regions_state.get(key) or {}
+        if not res:
+            lines.append(f"{label}：本次数据不足，未能计算")
+            continue
+        body = res.get("body")
+        body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}" if body else ""
+        lines.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}）")
+        extra = f"  已确认阶段：{r.get('confirmed')}（自 {r.get('confirmed_since')}）"
+        if r.get("window_until"):
+            extra += f"，转换窗口至 {r['window_until']}"
+        lines.append(extra)
+        if r.get("candidate") and int(r.get("candidate_count") or 0) > 0:
+            lines.append(f"  进行中候选：{r['candidate']}"
+                         f"（{r['candidate_count']}/{CONFIRM_DAYS} 天）")
+
+    week_events = [
+        h for h in history
+        if h.get("event") == "confirm" and str(h.get("date", "")) >= week_start.isoformat()
+    ]
+    if week_events:
+        names = {"cn": "中国", "us": "美国"}
+        lines.append("")
+        lines.append("本周已确认的转换：")
+        for h in week_events:
+            lines.append(f"  {names.get(h.get('region'), h.get('region'))}："
+                         f"{h.get('from')} → {h.get('to')}（{h.get('date')}）")
+
+    health = state.get("source_health") or {}
+    streak = int(health.get("streak") or 0)
+    lines.append("")
+    if streak > 0:
+        lines.append(f"数据源状态：连续 {streak} 天部分失败"
+                     f"（{'、'.join(health.get('failed') or [])}）")
+    else:
+        lines.append("数据源状态：全部正常")
+    lines.append("本邮件每周发送一次，用于确认定时任务正常运行；"
+                 "若某一周未收到，请检查 GitHub Actions 运行记录。")
+
+    add_alert(
+        alerts, "system",
+        short=f"每周定期报告（{week_start.strftime('%m-%d')} 周）",
+        kind="每周报告",
+        headline=f"每周定期报告：{week_start.isoformat()} 当周状态确认",
+        lines=lines,
+    )
+
+
 KIND_TAG = {
     "转换确认": "周期转换确认",
     "转换预警": "周期转换预警",
@@ -969,10 +1029,11 @@ KIND_TAG = {
     "窗口结束": "转换窗口结束",
     "鱼身预警": "鱼身临界预警",
     "数据异常": "数据源异常",
+    "每周报告": "每周报告",
 }
 # 一封邮件含多类提醒时，取优先级最高的类型作为主题标签
 KIND_PRIORITY = ("转换确认", "转换预警", "数据异常", "鱼身预警",
-                 "窗口结束", "周度复述", "监控启动")
+                 "窗口结束", "周度复述", "每周报告", "监控启动")
 
 
 def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tuple[str, str]:
@@ -1139,6 +1200,7 @@ def main() -> int:
         process_region(key, label, result, r, today, alerts, history)
 
     update_source_health(state, failed, today, alerts)
+    weekly_report(state, results, history, today, alerts)
 
     if not results:
         print("[error] 中美评分均无法计算，视为本次运行失败", file=sys.stderr)
