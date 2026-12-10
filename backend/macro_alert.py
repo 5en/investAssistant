@@ -707,9 +707,12 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
 
     if body and body["all_confirmed"]:
         stage = STAGE_BODY
+        advice = ("鱼身主升确认：三要素齐备，属于历史上最值得持有的阶段；"
+                  "后续紧盯量能与低点是否维持，任一要素走坏需重新评估")
     elif body is None and confirmed_stage == STAGE_BODY:
         # 资产数据缺失时，不因数据缺口把"鱼身"误判为退出
         stage = STAGE_BODY
+        advice = "维持鱼身判定（资产数据暂缺，三要素暂无法复核），待数据恢复后重新评估"
     else:
         stage = score_stage
 
