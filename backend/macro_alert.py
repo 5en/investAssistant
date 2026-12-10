@@ -71,7 +71,7 @@ SOURCE_REMIND_DAYS = 7  # 持续失败期间，两次提醒的最小间隔（天
 
 # 固定状态报告节奏："biweekly" 每两周（隔周周一）| "monthly" 每月（当月第一个周一）。
 # 报告在对应周的第一次成功运行时发送（周一被丢弃则顺延到本周下一成功日）。
-REPORT_CADENCE = "biweekly"
+REPORT_CADENCE = "monthly"
 REPORT_ANCHOR = date(2026, 1, 5)  # 双周锚点（周一），据此决定哪一周发送报告
 
 STAGE_BODY = "鱼身"
