@@ -64,6 +64,8 @@ REGIONS = (("cn", "中国"), ("us", "美国"))
 CONFIRM_DAYS = 3  # 候选阶段连续一致天数
 WINDOW_DAYS = 28  # 转换确认后的复述窗口
 WEEKLY_THRESHOLDS = (7, 14, 21, 28)  # 窗口内各次复述的天数阈值
+SOURCE_ALERT_DAYS = 3  # 数据源连续失败多少天后开始发"数据管道异常"提醒
+SOURCE_REMIND_DAYS = 7  # 持续失败期间，两次提醒的最小间隔（天）
 
 STAGE_BODY = "鱼身"
 
@@ -921,6 +923,44 @@ def body_near_warning(region_key: str, label: str, result: dict, r: dict,
     )
 
 
+def update_source_health(state: dict, failed: list, today: date, alerts: list) -> None:
+    """数据源连续失败跟踪：连续 ≥SOURCE_ALERT_DAYS 天失败时发"数据管道异常"提醒，
+    持续失败期间每 SOURCE_REMIND_DAYS 天复提醒一次；全部恢复正常后计数清零。"""
+    health = state.setdefault("source_health", {})
+    if health.get("last_date") != today.isoformat():
+        health["last_date"] = today.isoformat()
+        if failed:
+            health["streak"] = int(health.get("streak") or 0) + 1
+            health["failed"] = sorted(set(failed))
+        else:
+            health["streak"] = 0
+            health["failed"] = []
+            health["last_alert_date"] = None
+
+    streak = int(health.get("streak") or 0)
+    if streak < SOURCE_ALERT_DAYS:
+        return
+    last_alert = health.get("last_alert_date")
+    if last_alert and (today - date.fromisoformat(last_alert)).days < SOURCE_REMIND_DAYS:
+        return
+
+    health["last_alert_date"] = today.isoformat()
+    sources = "、".join(health.get("failed") or sorted(set(failed)))
+    add_alert(
+        alerts, "source",
+        short=f"数据管道异常（连续{streak}天）",
+        kind="数据异常",
+        headline=f"数据管道异常：已连续 {streak} 天抓取失败",
+        lines=[
+            f"失败源：{sources}",
+            "影响：相关信号当日被跳过，判定分数会向中性偏移；"
+            "资产日线失败时鱼身三要素暂停计算（已确认的鱼身不受影响）。",
+            f"持续失败期间每 {SOURCE_REMIND_DAYS} 天提醒一次，恢复后自动停止；"
+            "连续多日失败请检查抓取接口（数据源改版或限流）。",
+        ],
+    )
+
+
 def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tuple[str, str]:
     stamp = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
     lines = ["投资助手 · 宏观周期提醒", f"生成时间：{stamp}（北京时间）"]
@@ -1060,6 +1100,8 @@ def main() -> int:
         body_str = f"{body['confirmed_count']}/{body['total']}" if body else "无资产数据"
         print(f"[{label}] stage={result['stage']} score={result['score']:+d} body={body_str}")
         process_region(key, label, result, r, today, alerts, history)
+
+    update_source_health(state, failed, today, alerts)
 
     if not results:
         print("[error] 中美评分均无法计算，视为本次运行失败", file=sys.stderr)
