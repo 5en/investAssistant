@@ -69,6 +69,17 @@ SOURCE_REMIND_DAYS = 7  # 持续失败期间，两次提醒的最小间隔（天
 
 STAGE_BODY = "鱼身"
 
+TOTAL_PARTS = 30  # 总资金拆分为 30 份
+# 各阶段建议持仓份数（稳健递进：底部逐步建仓、主升满仓、顶部清仓）
+STAGE_POSITION = {
+    "鱼尾风险区": 0,
+    "偏鱼尾": 3,
+    "中性": 9,
+    "偏鱼头": 18,
+    "鱼头区域": 24,
+    STAGE_BODY: 30,
+}
+
 
 # ============================================================
 # 一、网络与解析工具
@@ -574,6 +585,18 @@ def verdict_of(score: int) -> tuple[str, str]:
     return "鱼尾风险区", "景气见顶或紧缩压制，宏观环境偏逆风：以防御为主，耐心等待下一轮底部信号再布局"
 
 
+def position_text(stage: str) -> str | None:
+    """建议持仓文案：24/30 份（约 8 成）；未知阶段返回 None。"""
+    parts = STAGE_POSITION.get(stage)
+    if parts is None:
+        return None
+    if parts >= TOTAL_PARTS:
+        return f"{parts}/{TOTAL_PARTS} 份（满仓）"
+    if parts == 0:
+        return f"0/{TOTAL_PARTS} 份（空仓）"
+    return f"{parts}/{TOTAL_PARTS} 份（约 {parts * 10 // TOTAL_PARTS} 成）"
+
+
 # ---------- 鱼身三要素（MacroBodyConfirm.kt） ----------
 
 def easing_check(series: dict[str, list], region: str) -> dict:
@@ -742,6 +765,9 @@ def format_result_lines(result: dict) -> list[str]:
             mark = "[满足]" if c["confirmed"] else "[未满足]"
             lines.append(f"  {mark} {c['label']}：{c['detail']}")
     lines.append(f"建议：{result['advice']}")
+    pos = position_text(result["stage"])
+    if pos:
+        lines.append(f"建议持仓：{pos}")
     return lines
 
 
@@ -832,6 +858,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                         f"自 {r['confirmed_since']} 确认转换，当前仍为 {stage}"
                         f"（最新总分 {score:+d}）。",
                         f"建议：{result['advice']}",
+                        *([f"建议持仓：{position_text(stage)}"] if position_text(stage) else []),
                         "窗口期结束后不再重复提醒；下一次提醒取决于阶段是否再次变化。",
                     ],
                 )
@@ -919,6 +946,9 @@ def body_near_warning(region_key: str, label: str, result: dict, r: dict,
     missing = "、".join(c["label"] for c in body["checks"] if not c["confirmed"])
     lines.append(f"距鱼身只差 1 项：「{missing}」")
     lines.append("建议：紧盯该项的周度变化；三项齐备后将进入鱼身确认流程（连续 3 天），确认当天会发送提醒。")
+    pos = position_text(result["stage"])
+    if pos:
+        lines.append(f"当前阶段（{result['stage']}）建议持仓：{pos}")
     add_alert(
         alerts, region_key,
         short=f"{label}鱼身预警 2/3",
@@ -1007,6 +1037,9 @@ def weekly_report(state: dict, results: dict, history: list,
         if r.get("candidate") and int(r.get("candidate_count") or 0) > 0:
             lines.append(f"  进行中候选：{r['candidate']}"
                          f"（{r['candidate_count']}/{CONFIRM_DAYS} 天）")
+        pos = position_text(res["stage"])
+        if pos:
+            lines.append(f"  建议持仓：{pos}")
         lines.append(f"  建议：{res['advice']}")
 
     week_events = [
@@ -1072,7 +1105,9 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
             continue
         body = res.get("body")
         body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}" if body else ""
-        snapshot.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}）")
+        parts = STAGE_POSITION.get(res["stage"])
+        pos_note = f"，建议 {parts}/{TOTAL_PARTS} 份" if parts is not None else ""
+        snapshot.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}{pos_note}）")
 
     # ① 本次要点（主要信息在前）
     lines = [

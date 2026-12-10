@@ -269,6 +269,8 @@ private fun CycleCard(data: MacroData) {
 @Composable
 private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfirm?) {
     val bodyConfirmed = bodyConfirm?.allConfirmed == true
+    val effectiveStage = if (bodyConfirmed) "鱼身" else score.verdict
+    val positionParts = suggestedPositionParts(effectiveStage)
     val color = when {
         bodyConfirmed -> SecondaryOrange
         score.totalScore >= 1 -> BullRed
@@ -299,11 +301,24 @@ private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfir
             }
         }
         Text(
-            if (bodyConfirmed) "宽松启动 + 资产量价结构确认共振，鱼身是历史上最值得投资的阶段，可积极布局"
+            if (bodyConfirmed) "鱼身主升确认：三要素齐备，属于历史上最值得持有的阶段；后续紧盯量能与低点是否维持，任一要素走坏需重新评估"
             else score.advice,
             fontSize = 11.sp,
             color = NeutralGray
         )
+        positionParts?.let { parts ->
+            val suffix = when {
+                parts >= 30 -> "满仓"
+                parts == 0 -> "空仓"
+                else -> "约 ${parts / 3} 成"
+            }
+            Text(
+                "建议持仓 ${parts}/30 份（$suffix）",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = color
+            )
+        }
         BodyConfirmSection(bodyConfirm, bodyConfirmed)
         if (bodyConfirmed && score.totalScore <= -2) {
             Text(
