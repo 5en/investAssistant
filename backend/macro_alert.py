@@ -9,7 +9,8 @@ investAssistant 宏观周期转换提醒后端。
    - 8 信号打分 -> 五档周期定位：参见 app/.../macro/MacroScore.kt
    - 鱼身三要素确认：参见 app/.../macro/MacroBodyConfirm.kt
    两份实现必须保持同步，修改规则时请同时更新 Kotlin 与 Python。
-3. 状态机：候选阶段连续 3 天一致才确认切换（防抖动），确认后 4 周窗口每周复述；
+3. 状态机：候选阶段连续 3 天一致才确认切换（防抖动），确认后 4 周窗口内
+   第 2 周复述一次、到期确认窗口结束；
 4. 有值得通知的事件时通过 SMTP 发送邮件（QQ 邮箱授权码）。
 
 运行模式：
@@ -65,7 +66,9 @@ CONFIRM_DAYS = 3  # 候选阶段连续一致天数
 BODY_WEAK_DAYS = 2  # 已确认鱼身后，某要素连续不满足多少天触发"鱼身走弱"预警（早于 3 天转换确认）
 SCORE_EXTREME = 4  # 8 信号总分绝对值达到该值触发"强信号"共振提醒（提前指标，每段行情一次）
 WINDOW_DAYS = 28  # 转换确认后的复述窗口
-WEEKLY_THRESHOLDS = (7, 14, 21, 28)  # 窗口内各次复述的天数阈值
+# 窗口内提醒阈值：(14, 28) = 第 14 天复述一次（简化版）+ 第 28 天窗口结束确认。
+# 需要更密的节奏时可加回 (7, 14, 21, 28)
+RESTATE_THRESHOLDS = (14, 28)
 SOURCE_ALERT_DAYS = 3  # 数据源连续失败多少天后开始发"数据管道异常"提醒
 SOURCE_REMIND_DAYS = 7  # 持续失败期间，两次提醒的最小间隔（天）
 
@@ -899,7 +902,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
             kind="监控启动",
             headline=f"{label}当前阶段：{stage}",
             lines=format_result_lines(result) + [
-                "这是后端第一次运行，已记录基线；之后阶段变化时会按 预警 -> 确认 -> 4 周复述 的节奏提醒你。",
+                "这是后端第一次运行，已记录基线；之后阶段变化时会按 预警 -> 确认 -> 窗口复述 -> 窗口结束 的节奏提醒你。",
             ],
         )
         body_near_warning(region_key, label, result, r, today, alerts)
@@ -915,33 +918,42 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
         r["candidate_since"] = None
         r["warning_for"] = None
 
-        # 4 周窗口内的周期性复述（按阈值推进，错过一天也能补发）
+        # 窗口内提醒（按阈值推进，错过一天也能补发）：中点复述 1 次 + 到期窗口结束
         if window_until and today > window_until:
             r["window_until"] = None  # 窗口已过期（如长期未运行），清理
         elif window_until:
             sent = int(r.get("window_week_sent") or 0)
             days = (today - confirmed_since).days
-            while sent < len(WEEKLY_THRESHOLDS) and days >= WEEKLY_THRESHOLDS[sent]:
-                week_no = min(sent + 2, 4)
-                if sent == len(WEEKLY_THRESHOLDS) - 1:
-                    headline = f"{label}转换窗口结束：仍处于 {stage}"
-                    kind = "窗口结束"
+            while sent < len(RESTATE_THRESHOLDS) and days >= RESTATE_THRESHOLDS[sent]:
+                pos = result_position_text(result)
+                if sent == len(RESTATE_THRESHOLDS) - 1:
+                    add_alert(
+                        alerts, region_key,
+                        short=f"{label} {stage}（第4周）",
+                        kind="窗口结束",
+                        headline=f"{label}转换窗口结束：仍处于 {stage}",
+                        lines=[
+                            f"自 {r['confirmed_since']} 确认转换，当前仍为 {stage}"
+                            f"（最新总分 {score:+d}）。",
+                            f"建议：{result['advice']}",
+                            *([f"建议持仓：{pos}"] if pos else []),
+                            "窗口期结束后不再重复提醒；下一次提醒取决于阶段是否再次变化。",
+                        ],
+                    )
                 else:
-                    headline = f"{label}仍处于 {stage}（转换第 {week_no} 周）"
-                    kind = "周度复述"
-                add_alert(
-                    alerts, region_key,
-                    short=f"{label} {stage}（第{week_no}周）",
-                    kind=kind,
-                    headline=headline,
-                    lines=[
-                        f"自 {r['confirmed_since']} 确认转换，当前仍为 {stage}"
-                        f"（最新总分 {score:+d}）。",
-                        f"建议：{result['advice']}",
-                        *([f"建议持仓：{pos}"] if (pos := result_position_text(result)) else []),
-                        "窗口期结束后不再重复提醒；下一次提醒取决于阶段是否再次变化。",
-                    ],
-                )
+                    # 中点复述只报阶段 / 总分 / 持仓，不再罗列信号明细
+                    weeks = RESTATE_THRESHOLDS[sent] // 7
+                    add_alert(
+                        alerts, region_key,
+                        short=f"{label} {stage}（转换已 {weeks} 周）",
+                        kind="窗口复述",
+                        headline=f"{label}仍处于 {stage}（转换已 {weeks} 周）",
+                        lines=[
+                            f"自 {r['confirmed_since']} 确认转换，最新总分 {score:+d}"
+                            + (f"，建议持仓：{pos}" if pos else "") + "。",
+                            f"窗口至 {window_until.isoformat()} 结束；期间阶段若变化会另行提醒。",
+                        ],
+                    )
                 sent += 1
             r["window_week_sent"] = sent
             if days > WINDOW_DAYS:
@@ -1003,8 +1015,8 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                 kind="转换确认",
                 headline=f"{label}转换确认：{old} → {stage}",
                 lines=format_result_lines(confirm_result) + [
-                    f"已连续 {CONFIRM_DAYS} 天确认，转换窗口开启：未来 4 周每周复述一次"
-                    f"（至 {until.isoformat()}）。",
+                    f"已连续 {CONFIRM_DAYS} 天确认，转换窗口开启：2 周后复述一次，"
+                    f"窗口到期时确认结束（至 {until.isoformat()}）。",
                 ],
             )
 
@@ -1330,7 +1342,7 @@ KIND_TAG = {
     "转换确认": "周期转换确认",
     "转换预警": "周期转换预警",
     "监控启动": "监控启动",
-    "周度复述": "每周复述",
+    "窗口复述": "窗口复述",
     "窗口结束": "转换窗口结束",
     "鱼身预警": "鱼身临界预警",
     "鱼身走弱": "鱼身走弱预警",
@@ -1340,7 +1352,7 @@ KIND_TAG = {
 }
 # 一封邮件含多类提醒时，取优先级最高的类型作为主题标签
 KIND_PRIORITY = ("转换确认", "转换预警", "鱼身走弱", "数据异常", "强信号",
-                 "鱼身预警", "窗口结束", "周度复述", "定期报告", "监控启动")
+                 "鱼身预警", "窗口结束", "窗口复述", "定期报告", "监控启动")
 
 
 def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tuple[str, str]:
