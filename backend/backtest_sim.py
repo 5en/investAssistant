@@ -116,7 +116,7 @@ def simulate(start: date, end: date) -> list[dict]:
             results[key] = result
             m.process_region(key, label, result, r, day, alerts, history)
         m.update_source_health(state, [], day, alerts)
-        m.weekly_report(state, results, history, day, alerts)
+        m.periodic_report(state, results, history, day, alerts)
 
         if alerts:
             subject, body = m.build_email(alerts, results, [])
@@ -137,14 +137,14 @@ def simulate(start: date, end: date) -> list[dict]:
 
 def render(start: date, end: date, emails: list[dict], out_path: Path) -> None:
     kind_counts = Counter(k for e in emails for k in e["kinds"])
-    events = [e for e in emails if e["kinds"] != ["每周报告"]]
-    weeklies = [e for e in emails if e["kinds"] == ["每周报告"]]
+    events = [e for e in emails if e["kinds"] != ["定期报告"]]
+    reports = [e for e in emails if e["kinds"] == ["定期报告"]]
 
     lines: list[str] = []
     lines.append(f"# investAssistant 宏观周期邮件 · 历史回测模拟（{start} ~ {end}）")
     lines.append("")
     lines.append(f"生成于 {datetime.now(m.TZ).strftime('%Y-%m-%d %H:%M')}（北京时间），"
-                 f"共模拟 **{len(emails)} 封**邮件（事件邮件 {len(events)} 封 + 每周报告 {len(weeklies)} 封）。")
+                 f"共模拟 **{len(emails)} 封**邮件（事件邮件 {len(events)} 封 + 定期报告 {len(reports)} 封）。")
     lines.append("")
     lines.append("## 模拟口径说明")
     lines.append("")
@@ -154,6 +154,8 @@ def render(start: date, end: date, emails: list[dict], out_path: Path) -> None:
     lines.append("- 月度数据按近似发布滞后回放：PMI 当月月底、CPI/M2 次月 10~15 日、"
                  "美国失业率次月首个周五、FOMC 月中；LPR / 10Y 国债 / 日线为发布当日；")
     lines.append("- 每个自然日运行一次（与生产定时一致），周末沿用上一个交易日数据推进确认计数；")
+    cadence = "每两周（隔周周一）" if m.REPORT_CADENCE == "biweekly" else "每月（第一个周一）"
+    lines.append(f"- 固定状态报告节奏：{cadence}，报告周内首个成功日发送（生产常量 REPORT_CADENCE）；")
     lines.append("- 邮件\"生成时间\"统一改写为模拟日 07:43（生产主触发时刻）；")
     lines.append("- 已知数据限制：① 东财 10Y 国债表当前仅回溯至 2025-01，"
                  "2024 年时段中国\"宽松启动\"仅由 LPR 判定；"
@@ -173,10 +175,10 @@ def render(start: date, end: date, emails: list[dict], out_path: Path) -> None:
     lines.append("")
 
     for i, e in enumerate(emails, 1):
-        is_weekly = e["kinds"] == ["每周报告"]
+        is_report = e["kinds"] == ["定期报告"]
         kinds = "、".join(dict.fromkeys(e["kinds"]))
         block = [f"主题：{e['subject']}", "", e["body"]]
-        if is_weekly:
+        if is_report:
             lines.append("<details>")
             lines.append(f"<summary>邮件 #{i} · {e['date']} · {e['subject']}</summary>")
             lines.append("")
@@ -222,7 +224,7 @@ def main() -> int:
 
     print("\n===== 事件邮件清单 =====")
     for i, e in enumerate(emails, 1):
-        if e["kinds"] != ["每周报告"]:
+        if e["kinds"] != ["定期报告"]:
             print(f"{e['date']}  {e['subject']}")
     return 0
 

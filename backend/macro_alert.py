@@ -69,6 +69,11 @@ WEEKLY_THRESHOLDS = (7, 14, 21, 28)  # 窗口内各次复述的天数阈值
 SOURCE_ALERT_DAYS = 3  # 数据源连续失败多少天后开始发"数据管道异常"提醒
 SOURCE_REMIND_DAYS = 7  # 持续失败期间，两次提醒的最小间隔（天）
 
+# 固定状态报告节奏："biweekly" 每两周（隔周周一）| "monthly" 每月（当月第一个周一）。
+# 报告在对应周的第一次成功运行时发送（周一被丢弃则顺延到本周下一成功日）。
+REPORT_CADENCE = "biweekly"
+REPORT_ANCHOR = date(2026, 1, 5)  # 双周锚点（周一），据此决定哪一周发送报告
+
 STAGE_BODY = "鱼身"
 
 TOTAL_PARTS = 30  # 总资金拆分为 30 份
@@ -1198,14 +1203,29 @@ def update_source_health(state: dict, failed: list, today: date, alerts: list) -
     )
 
 
-def weekly_report(state: dict, results: dict, history: list,
-                  today: date, alerts: list) -> None:
-    """每周心跳报告：本周第一次成功运行时发送（通常是周一早上），
-    万一周一被 GitHub 丢弃则顺延到本周下一成功日，确保每周必达。"""
+def is_report_week(monday: date) -> bool:
+    """按 REPORT_CADENCE 判断某个周一所在周是否为固定报告周。"""
+    if REPORT_CADENCE == "monthly":
+        return monday.day <= 7  # 当月第一个周一
+    return ((monday - REPORT_ANCHOR).days // 7) % 2 == 0
+
+
+def periodic_report(state: dict, results: dict, history: list,
+                    today: date, alerts: list) -> None:
+    """固定节奏心跳报告（默认每两周，可切每月）：报告周内第一次成功运行时发送
+    （通常是周一早上），周一被 GitHub 丢弃则顺延到本周下一成功日，确保必达。"""
     week_start = today - timedelta(days=today.weekday())
-    if state.get("last_weekly_report") == week_start.isoformat():
+    if not is_report_week(week_start):
         return
-    state["last_weekly_report"] = week_start.isoformat()
+    last = state.get("last_report_week") or state.get("last_weekly_report")
+    if last == week_start.isoformat():
+        return
+    state["last_report_week"] = week_start.isoformat()
+    state.pop("last_weekly_report", None)
+    try:
+        period_start = date.fromisoformat(last) if last else week_start
+    except ValueError:
+        period_start = week_start
 
     regions_state = state.get("regions") or {}
     lines: list[str] = []
@@ -1253,7 +1273,7 @@ def weekly_report(state: dict, results: dict, history: list,
         if pos:
             lines.append(f"  建议持仓：{pos}")
         lines.append(f"  建议：{res['advice']}")
-        # 存本周快照，供下周报告做环比
+        # 存快照，供下期报告做环比
         r["week_score"] = res["score"]
         r["week_body"] = body["confirmed_count"] if body else None
 
@@ -1267,14 +1287,14 @@ def weekly_report(state: dict, results: dict, history: list,
             lines.append(f"  {h.get('date')} {names.get(h.get('region'), h.get('region'))}："
                          f"{h.get('from')} → {h.get('to')}{score_note}")
 
-    week_events = [
+    period_events = [
         h for h in history
-        if h.get("event") == "confirm" and str(h.get("date", "")) >= week_start.isoformat()
+        if h.get("event") == "confirm" and str(h.get("date", "")) >= period_start.isoformat()
     ]
-    if week_events:
+    if period_events:
         lines.append("")
-        lines.append("本周已确认的转换：")
-        for h in week_events:
+        lines.append("自上期报告以来确认的转换：" if last else "本期已确认的转换：")
+        for h in period_events:
             lines.append(f"  {names.get(h.get('region'), h.get('region'))}："
                          f"{h.get('from')} → {h.get('to')}（{h.get('date')}）")
 
@@ -1286,14 +1306,22 @@ def weekly_report(state: dict, results: dict, history: list,
                      f"（{'、'.join(health.get('failed') or [])}）")
     else:
         lines.append("数据源状态：全部正常")
-    lines.append("本邮件每周发送一次，用于确认定时任务正常运行；"
-                 "若某一周未收到，请检查 GitHub Actions 运行记录。")
+    if REPORT_CADENCE == "biweekly":
+        cadence_txt = "每两周（隔周周一）"
+        miss_txt = "若连续两周未收到"
+        report_label = "半月"
+    else:
+        cadence_txt = "每月（第一个周一）"
+        miss_txt = "若整月未收到"
+        report_label = "每月"
+    lines.append(f"本邮件{cadence_txt}发送一次，用于确认定时任务正常运行；"
+                 f"{miss_txt}，请检查 GitHub Actions 运行记录。")
 
     add_alert(
         alerts, "system",
-        short=f"每周定期报告（{week_start.strftime('%m-%d')} 周）",
-        kind="每周报告",
-        headline=f"每周定期报告：{week_start.isoformat()} 当周状态确认",
+        short=f"{report_label}定期报告（{week_start.strftime('%m-%d')} 周）",
+        kind="定期报告",
+        headline=f"{report_label}定期报告：{week_start.isoformat()} 起状态确认",
         lines=lines,
     )
 
@@ -1308,11 +1336,11 @@ KIND_TAG = {
     "鱼身走弱": "鱼身走弱预警",
     "强信号": "强信号预警",
     "数据异常": "数据源异常",
-    "每周报告": "每周报告",
+    "定期报告": "定期报告",
 }
 # 一封邮件含多类提醒时，取优先级最高的类型作为主题标签
 KIND_PRIORITY = ("转换确认", "转换预警", "鱼身走弱", "数据异常", "强信号",
-                 "鱼身预警", "窗口结束", "周度复述", "每周报告", "监控启动")
+                 "鱼身预警", "窗口结束", "周度复述", "定期报告", "监控启动")
 
 
 def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tuple[str, str]:
@@ -1477,7 +1505,7 @@ def main() -> int:
         process_region(key, label, result, r, today, alerts, history)
 
     update_source_health(state, failed, today, alerts)
-    weekly_report(state, results, history, today, alerts)
+    periodic_report(state, results, history, today, alerts)
 
     if not results:
         print("[error] 中美评分均无法计算，视为本次运行失败", file=sys.stderr)
