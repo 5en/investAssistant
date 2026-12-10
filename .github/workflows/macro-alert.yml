@@ -2,9 +2,9 @@ name: 宏观周期提醒
 
 on:
   schedule:
-    # 每天 00:43 UTC = 北京时间 08:43
+    # 每天 23:43 UTC = 北京时间次日 07:43
     # 避开整点/半点（全球调度高峰，易延迟甚至跳过当天），日频数据无影响
-    - cron: "43 0 * * *"
+    - cron: "43 23 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
