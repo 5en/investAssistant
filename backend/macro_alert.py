@@ -961,39 +961,72 @@ def update_source_health(state: dict, failed: list, today: date, alerts: list) -
     )
 
 
+KIND_TAG = {
+    "转换确认": "周期转换确认",
+    "转换预警": "周期转换预警",
+    "监控启动": "监控启动",
+    "周度复述": "每周复述",
+    "窗口结束": "转换窗口结束",
+    "鱼身预警": "鱼身临界预警",
+    "数据异常": "数据源异常",
+}
+# 一封邮件含多类提醒时，取优先级最高的类型作为主题标签
+KIND_PRIORITY = ("转换确认", "转换预警", "数据异常", "鱼身预警",
+                 "窗口结束", "周度复述", "监控启动")
+
+
 def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tuple[str, str]:
     stamp = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
-    lines = ["投资助手 · 宏观周期提醒", f"生成时间：{stamp}（北京时间）"]
 
-    shorts: list[str] = []
-    for alert in alerts:
-        shorts.append(alert["short"])
-        lines.append("")
-        lines.append(f"【{alert['kind']}】{alert['headline']}")
-        lines.extend(alert["lines"])
+    # 主题：【投资助手·用途标签】本次各提醒摘要
+    kinds = {a["kind"] for a in alerts}
+    primary = next((k for k in KIND_PRIORITY if k in kinds), alerts[0]["kind"])
+    tag = KIND_TAG.get(primary, primary)
+    subject = f"[投资助手·{tag}] " + "；".join(a["short"] for a in alerts)
 
-    lines.append("")
-    lines.append("—— 当前监控快照 ——")
+    snapshot: list[str] = []
     for key, label in REGIONS:
         res = results.get(key)
         if not res:
             continue
         body = res.get("body")
-        body_note = ""
-        if body:
-            body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}"
-        lines.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}）")
+        body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}" if body else ""
+        snapshot.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}）")
 
+    # ① 本次要点（主要信息在前）
+    lines = [
+        "投资助手 · 宏观周期提醒",
+        f"生成时间：{stamp}（北京时间）",
+        "",
+        "========== 本次要点 ==========",
+    ]
+    for alert in alerts:
+        lines.append(f"· {alert['short']}")
+    if snapshot:
+        lines.append("· 当前阶段：" + "；".join(s.replace("：", " ", 1) for s in snapshot))
+
+    # ② 详细内容（分割线之后）
+    lines.append("")
+    lines.append("========== 详细内容 ==========")
+    for alert in alerts:
+        lines.append("")
+        lines.append(f"【{alert['kind']}】{alert['headline']}")
+        lines.extend(alert["lines"])
+
+    # ③ 监控快照与数据源状态
+    lines.append("")
+    lines.append("---------- 监控快照 ----------")
+    lines.extend(snapshot if snapshot else ["暂无可用评分数据"])
     if failed:
         lines.append("")
         lines.append("本次数据源异常：" + "、".join(sorted(set(failed))))
 
+    # ④ 说明
     lines.append("")
-    lines.append("—— 说明 ——")
+    lines.append("---------- 说明 ----------")
     lines.append(f"阶段变化需连续 {CONFIRM_DAYS} 天一致才确认；确认后 {WINDOW_DAYS} 天内每周复述。")
     lines.append("本邮件由 GitHub Actions 自动发送，请勿直接回复。")
 
-    subject = "[投资助手] " + ("；".join(shorts) if shorts else "宏观周期状态")
     return subject[:120], "\n".join(lines)
 
 
@@ -1054,7 +1087,7 @@ def run_test_email() -> int:
     body = (
         "如果你收到这封邮件，说明 GitHub Actions -> QQ 邮箱的 SMTP 通道配置正确。\n\n"
         f"发送时间：{now}（北京时间）\n"
-        "收到后无需任何操作，等待每日 08:30 的周期监控即可。"
+        "收到后无需任何操作，等待每日 07:43（兜底 20:43）的周期监控即可。"
     )
     send_email(subject, body)
     return 0
