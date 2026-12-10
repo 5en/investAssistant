@@ -976,18 +976,31 @@ def weekly_report(state: dict, results: dict, history: list,
         res = results.get(key)
         r = regions_state.get(key) or {}
         if not res:
-            lines.append(f"{label}：本次数据不足，未能计算")
+            lines.append("")
+            lines.append(f"■ {label}：本次数据不足，未能计算")
             continue
+        lines.append("")
+        lines.append(f"■ {label}：{res['stage']}（总分 {res['score']:+d}）")
+        for c in res.get("checks") or []:
+            mark = "[触发]" if c["triggered"] else "[未触发]"
+            lines.append(f"  {mark} {c['label']}：{c['detail']}")
         body = res.get("body")
-        body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}" if body else ""
-        lines.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}）")
-        extra = f"  已确认阶段：{r.get('confirmed')}（自 {r.get('confirmed_since')}）"
+        if body:
+            lines.append(f"  鱼身三要素（{body['asset']}）：满足"
+                         f" {body['confirmed_count']}/{body['total']}")
+            for c in body["checks"]:
+                mark = "[满足]" if c["confirmed"] else "[未满足]"
+                lines.append(f"    {mark} {c['label']}：{c['detail']}")
+        else:
+            lines.append("  鱼身三要素：资产数据不足，未计算")
+        state_line = f"  已确认阶段：{r.get('confirmed')}（自 {r.get('confirmed_since')}）"
         if r.get("window_until"):
-            extra += f"，转换窗口至 {r['window_until']}"
-        lines.append(extra)
+            state_line += f"，转换窗口至 {r['window_until']}"
+        lines.append(state_line)
         if r.get("candidate") and int(r.get("candidate_count") or 0) > 0:
             lines.append(f"  进行中候选：{r['candidate']}"
                          f"（{r['candidate_count']}/{CONFIRM_DAYS} 天）")
+        lines.append(f"  建议：{res['advice']}")
 
     week_events = [
         h for h in history
@@ -1074,19 +1087,10 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
         lines.append(f"【{alert['kind']}】{alert['headline']}")
         lines.extend(alert["lines"])
 
-    # ③ 监控快照与数据源状态
-    lines.append("")
-    lines.append("---------- 监控快照 ----------")
-    lines.extend(snapshot if snapshot else ["暂无可用评分数据"])
+    # ③ 仅在有数据源异常时提示（监控快照、机制说明等重复信息不再出现）
     if failed:
         lines.append("")
         lines.append("本次数据源异常：" + "、".join(sorted(set(failed))))
-
-    # ④ 说明
-    lines.append("")
-    lines.append("---------- 说明 ----------")
-    lines.append(f"阶段变化需连续 {CONFIRM_DAYS} 天一致才确认；确认后 {WINDOW_DAYS} 天内每周复述。")
-    lines.append("本邮件由 GitHub Actions 自动发送，请勿直接回复。")
 
     return subject[:120], "\n".join(lines)
 
