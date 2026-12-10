@@ -564,14 +564,14 @@ def cn_checks(series: dict[str, list]) -> list[dict]:
 
 def verdict_of(score: int) -> tuple[str, str]:
     if score >= 2:
-        return "鱼头区域", "政策与景气底部信号共振，宏观环境偏顺风"
+        return "鱼头区域", "底部信号共振，宏观环境偏顺风：属于鱼头布局区，可考虑分批建仓，重点跟踪鱼身三要素是否齐备"
     if score == 1:
-        return "偏鱼头", "已出现部分底部信号，可保持积极关注"
+        return "偏鱼头", "部分底部信号已出现：保持积极关注，分数升至 +2 进入鱼头区域后再提高参与度"
     if score == 0:
-        return "中性", "多空信号交织，等待方向进一步确认"
+        return "中性", "多空信号交织：以观望为主，等待分数或鱼身三要素给出明确方向"
     if score == -1:
-        return "偏鱼尾", "已出现部分顶部信号，注意控制仓位"
-    return "鱼尾风险区", "景气见顶或紧缩压制，宏观环境偏逆风"
+        return "偏鱼尾", "部分顶部信号已出现：注意控制仓位、避免追高，可逐步兑现浮盈"
+    return "鱼尾风险区", "景气见顶或紧缩压制，宏观环境偏逆风：以防御为主，耐心等待下一轮底部信号再布局"
 
 
 # ---------- 鱼身三要素（MacroBodyConfirm.kt） ----------
@@ -913,7 +913,9 @@ def body_near_warning(region_key: str, label: str, result: dict, r: dict,
     for c in body["checks"]:
         mark = "[满足]" if c["confirmed"] else "[未满足]"
         lines.append(f"  {mark} {c['label']}：{c['detail']}")
-    lines.append("距鱼身确认只差 1 项；三项同时满足后会发送转换确认提醒。")
+    missing = "、".join(c["label"] for c in body["checks"] if not c["confirmed"])
+    lines.append(f"距鱼身只差 1 项：「{missing}」")
+    lines.append("建议：紧盯该项的周度变化；三项齐备后将进入鱼身确认流程（连续 3 天），确认当天会发送提醒。")
     add_alert(
         alerts, region_key,
         short=f"{label}鱼身预警 2/3",
@@ -957,6 +959,8 @@ def update_source_health(state: dict, failed: list, today: date, alerts: list) -
             "资产日线失败时鱼身三要素暂停计算（已确认的鱼身不受影响）。",
             f"持续失败期间每 {SOURCE_REMIND_DAYS} 天提醒一次，恢复后自动停止；"
             "连续多日失败请检查抓取接口（数据源改版或限流）。",
+            "建议：异常期间判定可靠性下降，不宜仅凭当日结论操作；"
+            "恢复后自动回到正常节奏。",
         ],
     )
 
