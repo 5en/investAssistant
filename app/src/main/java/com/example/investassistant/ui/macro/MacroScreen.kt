@@ -252,6 +252,45 @@ private fun CycleCard(data: MacroData) {
     if (us == null && cn == null) return
     val usConfirm = remember(data) { confirmBodyPhase(data, MacroRegion.US) }
     val cnConfirm = remember(data) { confirmBodyPhase(data, MacroRegion.CN) }
+    // 跨市场联动（与后端 apply_cross_positions 同口径）：仅美国 -> 中国、仅建议仓位
+    val usStage = if (usConfirm?.allConfirmed == true) "鱼身" else us?.verdict
+    val cnStage = if (cnConfirm?.allConfirmed == true) "鱼身" else cn?.verdict
+    val cnBaseParts = cnStage?.let { suggestedPositionParts(it) }
+    var cnParts = cnBaseParts
+    var cnCrossNote: String? = null
+    // 鱼身三要素达 2/3（任一方鱼身预警）：鱼身前仓位上限放宽至 8 成
+    val bodyNear = listOfNotNull(usConfirm, cnConfirm).any {
+        it.totalCount > 0 && it.confirmedCount >= it.totalCount - 1
+    }
+    val preBodyCap = if (bodyNear) BODY_NEAR_POSITION_PARTS else DUAL_HEAD_POSITION_PARTS
+    if (cnBaseParts != null) {
+        val delta = when (usStage) {
+            "鱼身" -> CROSS_BODY_BONUS_PARTS
+            "鱼头区域" -> CROSS_HEAD_BONUS_PARTS
+            "中性" -> CROSS_NEUTRAL_CUT_PARTS
+            "偏鱼尾" -> CROSS_WEAK_CUT_PARTS
+            "鱼尾风险区" -> CROSS_TAIL_CUT_PARTS
+            else -> 0
+        }
+        val adjusted = (cnBaseParts + delta).let { p ->
+            (if (cnStage != "鱼身") minOf(p, preBodyCap) else p).coerceIn(0, 30)
+        }
+        if (adjusted != cnBaseParts) {
+            val reason = when {
+                delta > 0 && cnStage == "鱼头区域" && usStage == "鱼头区域" ->
+                    "中美双处鱼头，共振加仓"
+                delta > 0 -> "外部顺风，加仓"
+                else -> "外部逆风，减仓"
+            }
+            val action = if (delta > 0) "上调" else "下调"
+            cnCrossNote = "联动：美国 $usStage → 中国仓位由 $cnBaseParts/30 ${action}至 $adjusted/30（$reason）"
+        }
+        cnParts = adjusted
+    }
+    val usParts = when {
+        cnStage == "鱼头区域" && usStage == "鱼头区域" -> DUAL_HEAD_POSITION_PARTS
+        else -> usStage?.let { suggestedPositionParts(it) }
+    }
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
@@ -259,18 +298,23 @@ private fun CycleCard(data: MacroData) {
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("周期定位 · 鱼头 / 鱼身 / 鱼尾", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            us?.let { ScoreBlock("美国", it, usConfirm) }
+            us?.let { ScoreBlock("美国", it, usConfirm, usParts, null) }
             if (us != null && cn != null) HorizontalDivider()
-            cn?.let { ScoreBlock("中国", it, cnConfirm) }
+            cn?.let { ScoreBlock("中国", it, cnConfirm, cnParts, cnCrossNote) }
         }
     }
 }
 
 @Composable
-private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfirm?) {
+private fun ScoreBlock(
+    name: String,
+    score: RegionScore,
+    bodyConfirm: BodyConfirm?,
+    positionParts: Int?,
+    crossNote: String?
+) {
     val bodyConfirmed = bodyConfirm?.allConfirmed == true
     val effectiveStage = if (bodyConfirmed) "鱼身" else score.verdict
-    val positionParts = suggestedPositionParts(effectiveStage)
     // 鱼身观察期：要素满足但缺 1 项（2/3），提示已确认鱼身后走弱时的降档动作
     val bodyWeak = bodyConfirm != null && !bodyConfirm.allConfirmed &&
         bodyConfirm.confirmedCount == bodyConfirm.totalCount - 1
@@ -322,6 +366,9 @@ private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfir
                 color = color
             )
         }
+        crossNote?.let {
+            Text(it, fontSize = 10.sp, lineHeight = 15.sp, color = NeutralGray)
+        }
         if (bodyWeak) {
             Text(
                 "鱼身观察期：若已确认鱼身且要素走弱，先降档至 $BODY_WEAK_POSITION_PARTS/30 份（5 成），" +
@@ -332,12 +379,33 @@ private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfir
             )
         }
         BodyConfirmSection(bodyConfirm, bodyConfirmed)
-        if (bodyConfirmed && score.totalScore <= -2) {
-            Text(
-                "⚠ 宏观信号与资产量价背离（${score.verdict}），请结合基本面谨慎确认",
-                fontSize = 10.sp,
-                color = BearGreen
-            )
+        if (bodyConfirmed && score.totalScore <= -1) {
+            val headwinds = score.checks.filter { it.triggered && it.score < 0 }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "⚠ 背离警示：鱼身确认但 8 信号总分 " +
+                        "${if (score.totalScore > 0) "+" else ""}${score.totalScore}" +
+                        "（${score.verdict}），宏观逆风与量价确认相反",
+                    fontSize = 10.sp,
+                    lineHeight = 15.sp,
+                    color = BearGreen
+                )
+                if (headwinds.isNotEmpty()) {
+                    Text(
+                        "逆风项：" + headwinds.joinToString("；") { "${it.label}：${it.detail}" },
+                        fontSize = 10.sp,
+                        lineHeight = 15.sp,
+                        color = BearGreen
+                    )
+                }
+                Text(
+                    "阶段与鱼身资格维持不变（仓位上限于 30/30；若受美国联动影响，实际建议持仓见下方说明）；" +
+                        "逆风期不宜追高，紧盯三要素，走坏则按观察期降档",
+                    fontSize = 10.sp,
+                    lineHeight = 15.sp,
+                    color = BearGreen
+                )
+            }
         }
         score.checks.forEach { check ->
             val markColor = when {
@@ -368,7 +436,9 @@ private fun ScoreBlock(name: String, score: RegionScore, bodyConfirm: BodyConfir
                             InfoDot(check.label, info)
                         }
                     }
-                    Text(check.detail, fontSize = 10.sp, color = NeutralGray)
+                    val scoreSuffix =
+                        if (check.triggered) "（%+d 分）".format(check.score) else ""
+                    Text(check.detail + scoreSuffix, fontSize = 10.sp, color = NeutralGray)
                 }
             }
         }

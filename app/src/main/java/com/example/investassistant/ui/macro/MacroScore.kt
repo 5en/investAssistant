@@ -237,3 +237,16 @@ fun suggestedPositionParts(stage: String): Int? = when (stage) {
 
 /** 鱼身观察期（已确认鱼身后要素走弱）：先降档至 5 成，分批减仓 */
 const val BODY_WEAK_POSITION_PARTS = 15
+
+// 跨市场联动（仅美国 -> 中国；只影响建议仓位，不改评分/阶段）：
+// 按美国档位分档：鱼身 +12、鱼头区域 +6、偏鱼头 0、中性 -6、偏鱼尾 -10、鱼尾风险区 -12；
+// 对中国所有阶段生效（含鱼身），鱼身观察期不叠加；
+// 中美同处鱼头区域时美国进入 6 成共振档（18/30）；
+// 中国非鱼身阶段默认封顶 18/30，任一方鱼身三要素达 2/3（鱼身预警）时放宽至 8 成（24/30）。
+const val CROSS_BODY_BONUS_PARTS = 12
+const val CROSS_HEAD_BONUS_PARTS = 6
+const val CROSS_NEUTRAL_CUT_PARTS = -6
+const val CROSS_WEAK_CUT_PARTS = -10
+const val CROSS_TAIL_CUT_PARTS = -12
+const val DUAL_HEAD_POSITION_PARTS = 18
+const val BODY_NEAR_POSITION_PARTS = 24

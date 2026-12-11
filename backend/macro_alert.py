@@ -80,7 +80,8 @@ REPORT_ANCHOR = date(2026, 1, 5)  # 双周锚点（周一），据此决定哪�
 STAGE_BODY = "鱼身"
 
 TOTAL_PARTS = 30  # 总资金拆分为 30 份
-# 各阶段建议持仓份数：鱼身确认前上限 5 成，仅鱼身（三要素齐备）给满仓
+# 各阶段建议持仓份数：鱼身确认前上限 5 成（中美双鱼头共振上限 6 成；
+# 任一方鱼身三要素达 2/3 时放宽至 8 成）；仅鱼身（三要素齐备）给满仓
 STAGE_POSITION = {
     "鱼尾风险区": 0,
     "偏鱼尾": 3,
@@ -90,6 +91,22 @@ STAGE_POSITION = {
     STAGE_BODY: 30,
 }
 BODY_WEAK_POSITION = 15  # 鱼身观察期（已确认鱼身后要素走弱）：先降档至 5 成、分批卖出
+
+# 跨市场联动（仅美国 -> 中国；只影响建议仓位，不改评分/阶段判定）：
+# 按美国档位分档：鱼身 +12、鱼头区域 +6、偏鱼头 0、中性 -6、偏鱼尾 -10、鱼尾 -12；
+# 对中国所有阶段生效（含鱼身），鱼身观察期不叠加，仅实际调整仓位时在邮件中提示。
+# 中美同处鱼头区域时美国进入 6 成共振档（18/30）；中国非鱼身阶段默认封顶 18/30，
+# 中美任一方鱼身三要素达 2/3（鱼身预警）时放宽至 8 成（24/30）。
+CROSS_DELTA_BY_US_STAGE = {
+    "鱼尾风险区": -12,
+    "偏鱼尾": -10,
+    "中性": -6,
+    "偏鱼头": 0,
+    "鱼头区域": 6,
+    STAGE_BODY: 12,
+}
+DUAL_HEAD_POSITION = 18
+BODY_NEAR_POSITION = 24
 
 
 # ============================================================
@@ -642,11 +659,8 @@ def verdict_of(score: int) -> tuple[str, str]:
     return "鱼尾风险区", "景气见顶或紧缩压制，宏观环境偏逆风：以防御为主，耐心等待下一轮底部信号再布局"
 
 
-def position_text(stage: str) -> str | None:
-    """建议持仓文案：24/30 份（约 8 成）；未知阶段返回 None。"""
-    parts = STAGE_POSITION.get(stage)
-    if parts is None:
-        return None
+def parts_text(parts: int) -> str:
+    """份数文案：24/30 份（约 8 成）。"""
     if parts >= TOTAL_PARTS:
         return f"{parts}/{TOTAL_PARTS} 份（满仓）"
     if parts == 0:
@@ -654,11 +668,100 @@ def position_text(stage: str) -> str | None:
     return f"{parts}/{TOTAL_PARTS} 份（约 {parts * 10 // TOTAL_PARTS} 成）"
 
 
-def result_position_text(result: dict) -> str | None:
-    """按判定结果给建议持仓文案；鱼身观察期（已确认鱼身但要素走弱）按降档档位展示。"""
+def position_text(stage: str) -> str | None:
+    """阶段基础建议持仓文案；未知阶段返回 None。"""
+    parts = STAGE_POSITION.get(stage)
+    if parts is None:
+        return None
+    return parts_text(parts)
+
+
+def effective_parts(result: dict) -> int | None:
+    """建议份数 = 阶段基础份数 + 跨市场联动（仅中国、仅建议、不改评分）。
+    非鱼身阶段默认封顶 18/30；任一方鱼身三要素达 2/3 时放宽至 24/30。"""
     if result.get("observed"):
-        return f"{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份（约 5 成 · 鱼身观察期）"
-    return position_text(result["stage"])
+        return BODY_WEAK_POSITION
+    parts = result.get("position_parts")
+    if parts is None:
+        return None
+    parts += int(result.get("cross_delta") or 0)
+    if result.get("stage") != STAGE_BODY:
+        cap = int(result.get("position_cap") or DUAL_HEAD_POSITION)
+        parts = min(parts, cap)
+    return max(0, min(parts, TOTAL_PARTS))
+
+
+def result_position_text(result: dict) -> str | None:
+    """按判定结果给建议持仓文案（含美国联动调整）；鱼身观察期按降档档位展示。"""
+    parts = effective_parts(result)
+    if parts is None:
+        return None
+    if result.get("observed"):
+        return f"{parts}/{TOTAL_PARTS} 份（约 5 成 · 鱼身观察期）"
+    return parts_text(parts)
+
+
+def cross_delta_for(us_stage: str | None) -> int:
+    """美国当前档位 -> 中国建议仓位联动份数（只改建议，不改评分/阶段）。"""
+    return CROSS_DELTA_BY_US_STAGE.get(us_stage or "", 0)
+
+
+def body_near_state(result: dict | None) -> bool:
+    """鱼身三要素是否已达 2/3 及以上（含已确认鱼身）。"""
+    body = (result or {}).get("body") or {}
+    total = int(body.get("total") or 0)
+    return total > 0 and int(body.get("confirmed_count") or 0) >= total - 1
+
+
+def cross_note(result: dict) -> str | None:
+    """跨市场联动提示：仅中国、且在联动使建议仓位实际变化时返回（美国 -> 中国）。"""
+    delta = int(result.get("cross_delta") or 0)
+    if delta == 0 or result.get("observed"):
+        return None
+    base = result.get("position_parts")
+    new = effective_parts(result)
+    if base is None or new is None or new == base:
+        return None
+    us_stage = result.get("cross_us_stage")
+    if delta > 0:
+        dual_head = result["stage"] == "鱼头区域" and us_stage == "鱼头区域"
+        reason = "中美双处鱼头，共振加仓" if dual_head else "外部顺风，加仓"
+        action = "上调"
+    else:
+        reason = "外部逆风，减仓"
+        action = "下调"
+    return (f"联动：美国 {us_stage} → 中国仓位由 {base}/{TOTAL_PARTS} "
+            f"{action}至 {new}/{TOTAL_PARTS}（{reason}）")
+
+
+def apply_cross_positions(results: dict[str, dict]) -> None:
+    """应用跨市场联动（美国 -> 中国，只改建议份数，不改评分/阶段）：
+    - 按美国档位分档调整（含中国鱼身）：中性 -6、偏鱼尾 -10、鱼尾风险区 -12；
+      美国鱼头 +6、美国鱼身 +12；
+    - 中美同处鱼头区域：美国进入 6 成共振档；中国默认封顶 18，
+      任一方鱼身三要素达 2/3 时放宽至 24。"""
+    cn = results.get("cn")
+    us = results.get("us")
+    if us is not None:
+        us.pop("cross_delta", None)
+        us.pop("cross_us_stage", None)
+    if cn is None:
+        return
+    cn["position_cap"] = (BODY_NEAR_POSITION
+                          if body_near_state(cn) or body_near_state(us)
+                          else DUAL_HEAD_POSITION)
+    if us is None:
+        cn["cross_delta"] = 0
+        cn["cross_us_stage"] = None
+        return
+    cn_stage = cn.get("stage")
+    us_stage = us.get("stage")
+    cn["cross_us_stage"] = us_stage
+    # 鱼身观察期已固定降档 5 成，不再叠加美国联动
+    cn["cross_delta"] = 0 if cn.get("observed") else cross_delta_for(us_stage)
+    if (cn_stage == "鱼头区域" and us_stage == "鱼头区域"
+            and not cn.get("observed") and not us.get("observed")):
+        us["position_parts"] = DUAL_HEAD_POSITION
 
 
 # ---------- 鱼身三要素（MacroBodyConfirm.kt） ----------
@@ -827,27 +930,55 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
 # 四、状态机与邮件内容
 # ============================================================
 
+def divergence_lines(result: dict, indent: str = "") -> list[str]:
+    """鱼身确认但 8 信号转负（≤ -1）：显式列出与量价确认相反的逆风项。"""
+    body = result.get("body") or {}
+    if not body.get("all_confirmed") or result.get("score", 0) > -1:
+        return []
+    headwinds = [c for c in result.get("checks") or []
+                 if c["triggered"] and c["score"] < 0]
+    lines = [
+        f"{indent}⚠ 背离警示：鱼身确认但 8 信号总分 {result['score']:+d}"
+        f"（{result['score_stage']}），宏观逆风与量价确认相反",
+    ]
+    if headwinds:
+        detail = "；".join(f"{c['label']}：{c['detail']}" for c in headwinds)
+        lines.append(f"{indent}  逆风项：{detail}")
+    lines.append(
+        f"{indent}  阶段与鱼身资格维持不变（仓位上限于 {TOTAL_PARTS}/30；"
+        f"若受美国联动影响，实际建议持仓见下方说明）；逆风期不宜追高，紧盯三要素，走坏则按观察期降档"
+    )
+    return lines
+
+
+def format_check_line(c: dict, indent: str = "  ") -> str:
+    """8 信号单行；触发项在行尾附贡献分（+2 分 / -1 分），未触发项不计分。"""
+    mark = "[触发]" if c["triggered"] else "[未触发]"
+    score_text = f"（{c['score']:+d} 分）" if c["triggered"] else ""
+    return f"{indent}{mark} {c['label']}：{c['detail']}{score_text}"
+
+
 def format_result_lines(result: dict) -> list[str]:
     lines = [f"当前判定：{result['stage']}（总分 {result['score']:+d}）"]
     for c in result["checks"]:
         if c["triggered"]:
-            lines.append(f"  [触发] {c['label']}：{c['detail']}")
+            lines.append(format_check_line(c))
     body = result.get("body")
     if body:
         lines.append(f"鱼身三要素（{body['asset']}）：满足 {body['confirmed_count']}/{body['total']}")
         for c in body["checks"]:
             mark = "[满足]" if c["confirmed"] else "[未满足]"
             lines.append(f"  {mark} {c['label']}：{c['detail']}")
-        # 与 App 宏观页的背离警示对齐：鱼身确认但 8 信号总分 ≤ -2
-        if body["all_confirmed"] and result["score"] <= -2:
-            lines.append(
-                f"⚠ 背离警示：鱼身确认但 8 信号总分 {result['score']:+d}"
-                f"（{result['score_stage']}），量价与宏观信号背离，请结合基本面谨慎确认"
-            )
+        # 与 App 宏观页的背离警示对齐：鱼身确认但 8 信号总分 ≤ -1
+        if body["all_confirmed"]:
+            lines.extend(divergence_lines(result))
     lines.append(f"建议：{result['advice']}")
     pos = result_position_text(result)
     if pos:
         lines.append(f"建议持仓：{pos}")
+    note = cross_note(result)
+    if note:
+        lines.append(note)
     return lines
 
 
@@ -926,6 +1057,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
             days = (today - confirmed_since).days
             while sent < len(RESTATE_THRESHOLDS) and days >= RESTATE_THRESHOLDS[sent]:
                 pos = result_position_text(result)
+                note = cross_note(result)
                 if sent == len(RESTATE_THRESHOLDS) - 1:
                     add_alert(
                         alerts, region_key,
@@ -937,6 +1069,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                             f"（最新总分 {score:+d}）。",
                             f"建议：{result['advice']}",
                             *([f"建议持仓：{pos}"] if pos else []),
+                            *([note] if note else []),
                             "窗口期结束后不再重复提醒；下一次提醒取决于阶段是否再次变化。",
                         ],
                     )
@@ -951,6 +1084,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                         lines=[
                             f"自 {r['confirmed_since']} 确认转换，最新总分 {score:+d}"
                             + (f"，建议持仓：{pos}" if pos else "") + "。",
+                            *([note] if note else []),
                             f"窗口至 {window_until.isoformat()} 结束；期间阶段若变化会另行提醒。",
                         ],
                     )
@@ -1009,6 +1143,11 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                 confirm_result["observed"] = False
                 confirm_result["position_parts"] = STAGE_POSITION.get(stage)
                 confirm_result["advice"] = verdict_of(score)[1]
+            # 中国侧：确认邮件按切换后的阶段重新计算美国联动（只改建议仓位）
+            if region_key == "cn":
+                us_stage = result.get("cross_us_stage")
+                confirm_result["cross_us_stage"] = us_stage
+                confirm_result["cross_delta"] = cross_delta_for(us_stage)
             add_alert(
                 alerts, region_key,
                 short=f"{label}转换 {old}→{stage}",
@@ -1068,7 +1207,7 @@ def score_extreme_warning(region_key: str, label: str, result: dict, r: dict,
     lines = [f"当前判定：{result['stage']}（总分 {score:+d}）"]
     for c in result["checks"]:
         if c["triggered"]:
-            lines.append(f"  [触发] {c['label']}：{c['detail']}")
+            lines.append(format_check_line(c))
     body = result.get("body")
     if body:
         lines.append(f"鱼身三要素（{body['asset']}）：满足 {body['confirmed_count']}/{body['total']}")
@@ -1084,6 +1223,9 @@ def score_extreme_warning(region_key: str, label: str, result: dict, r: dict,
     pos = result_position_text(result)
     if pos:
         lines.append(f"建议持仓：{pos}")
+    note = cross_note(result)
+    if note:
+        lines.append(note)
     add_alert(
         alerts, region_key,
         short=f"{label}强信号 {direction}共振（{score:+d}）",
@@ -1166,6 +1308,9 @@ def body_near_warning(region_key: str, label: str, result: dict, r: dict,
     pos = result_position_text(result)
     if pos:
         lines.append(f"当前阶段（{result['stage']}）建议持仓：{pos}")
+    note = cross_note(result)
+    if note:
+        lines.append(note)
     add_alert(
         alerts, region_key,
         short=f"{label}鱼身预警 2/3",
@@ -1255,8 +1400,7 @@ def periodic_report(state: dict, results: dict, history: list,
             lines.append(f"  总分环比：{prev_score:+d} → {res['score']:+d}"
                          f"（{res['score'] - prev_score:+d}）")
         for c in res.get("checks") or []:
-            mark = "[触发]" if c["triggered"] else "[未触发]"
-            lines.append(f"  {mark} {c['label']}：{c['detail']}")
+            lines.append(format_check_line(c))
         body = res.get("body")
         if body:
             lines.append(f"  鱼身三要素（{body['asset']}）：满足"
@@ -1264,10 +1408,9 @@ def periodic_report(state: dict, results: dict, history: list,
             for c in body["checks"]:
                 mark = "[满足]" if c["confirmed"] else "[未满足]"
                 lines.append(f"    {mark} {c['label']}：{c['detail']}")
-            # 与 App 对齐：鱼身确认但 8 信号总分 ≤ -2 时提示背离
-            if body["all_confirmed"] and res["score"] <= -2:
-                lines.append(f"  ⚠ 背离警示：鱼身确认但 8 信号总分 {res['score']:+d}"
-                             f"（{res['score_stage']}），请结合基本面谨慎确认")
+            # 与 App 对齐：鱼身确认但 8 信号总分 ≤ -1 时提示背离并列出逆风项
+            if body["all_confirmed"]:
+                lines.extend(divergence_lines(res, indent="  "))
         else:
             lines.append("  鱼身三要素：资产数据不足，未计算")
         prev_body = r.get("week_body")
@@ -1284,6 +1427,9 @@ def periodic_report(state: dict, results: dict, history: list,
         pos = result_position_text(res)
         if pos:
             lines.append(f"  建议持仓：{pos}")
+        note = cross_note(res)
+        if note:
+            lines.append(f"  {note}")
         lines.append(f"  建议：{res['advice']}")
         # 存快照，供下期报告做环比
         r["week_score"] = res["score"]
@@ -1371,7 +1517,7 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
             continue
         body = res.get("body")
         body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}" if body else ""
-        parts = res.get("position_parts")
+        parts = effective_parts(res)
         if parts is None:
             pos_note = ""
         elif res.get("observed"):
@@ -1391,6 +1537,12 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
         lines.append(f"· {alert['short']}")
     if snapshot:
         lines.append("· 当前阶段：" + "；".join(s.replace("：", " ", 1) for s in snapshot))
+    # 跨市场联动只在发生实际调整时提示（美国 -> 中国）
+    for key, _ in REGIONS:
+        res = results.get(key)
+        note = cross_note(res) if res else None
+        if note:
+            lines.append(f"· {note}")
 
     # ② 详细内容（分割线之后）
     lines.append("")
@@ -1514,6 +1666,13 @@ def main() -> int:
         body = result.get("body")
         body_str = f"{body['confirmed_count']}/{body['total']}" if body else "无资产数据"
         print(f"[{label}] stage={result['stage']} score={result['score']:+d} body={body_str}")
+    # 先算两地区结果，再应用跨市场联动（仅建议仓位），最后推进各区域状态机
+    apply_cross_positions(results)
+    for key, label in REGIONS:
+        result = results.get(key)
+        if result is None:
+            continue
+        r = regions_state.setdefault(key, {})
         process_region(key, label, result, r, today, alerts, history)
 
     update_source_health(state, failed, today, alerts)
