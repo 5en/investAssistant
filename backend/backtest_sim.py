@@ -6,8 +6,10 @@
 
 与生产的差异（详见生成文档的说明部分）：
 1. 月度数据按近似发布滞后可见（LAG_DAYS）；
-2. 邮件里的"生成时间"替换为模拟日 07:43（生产实际发送时刻）；
-3. 模拟期间没有网络抓取失败，因此不会出现"数据源异常"邮件。
+2. 每个模拟日只使用 07:43 前已公布的数据：资产日线取上一交易日收盘、
+   LPR / 10Y 国债取前一日，严格无未来数据；
+3. 邮件里的"生成时间"替换为模拟日 07:43（生产实际发送时刻）；
+4. 模拟期间没有网络抓取失败，因此不会出现"数据源异常"邮件。
 
 用法：
   python backend/backtest_sim.py --start 2024-06-01 --end 2025-06-30 \
@@ -59,27 +61,29 @@ def fetch_assets_long() -> dict:
     return assets
 
 
-def end_of_day_ms(d: date) -> int:
-    return int(datetime(d.year, d.month, d.day, 23, 59, tzinfo=m.TZ).timestamp() * 1000)
+def start_of_day_ms(d: date) -> int:
+    return int(datetime(d.year, d.month, d.day, 0, 0, tzinfo=m.TZ).timestamp() * 1000)
 
 
 def visible_series(raw: dict, asof: date) -> dict:
-    """按发布滞后截断：只返回 as of 当日已经"公布"的数据点。"""
-    end_ms = end_of_day_ms(asof)
+    """按发布滞后严格截断：只返回 as of 当日 07:43 发送时刻已经"公布"的数据点。
+    数据点时间戳 + 滞后 < 当日 0 点（相当于 07:43 前已可见）。"""
+    cut_ms = start_of_day_ms(asof)
     out: dict = {}
     for key, pts in raw.items():
         lag_ms = LAG_DAYS.get(key, 0) * DAY_MS
-        cut = [p for p in pts if p[0] + lag_ms <= end_ms]
+        cut = [p for p in pts if p[0] + lag_ms < cut_ms]
         if cut:
             out[key] = cut
     return out
 
 
 def visible_assets(assets: dict, asof: date) -> dict:
-    end_ms = end_of_day_ms(asof)
+    """资产日线严格取"上一交易日收盘"：07:43 开盘前看不到当日收盘。"""
+    cut_ms = start_of_day_ms(asof)
     out: dict = {}
     for key, asset in assets.items():
-        pts = [p for p in asset["points"] if p["time"] <= end_ms]
+        pts = [p for p in asset["points"] if p["time"] < cut_ms]
         if pts:
             out[key] = {"name": asset["name"], "points": pts}
     return out
@@ -153,13 +157,18 @@ def render(start: date, end: date, emails: list[dict], out_path: Path) -> None:
     lines.append("- 假设系统从起点日全新启动（第一封为\"监控启动\"基线邮件）；")
     lines.append("- 月度数据按近似发布滞后回放：PMI 当月月底、CPI/M2 次月 10~15 日、"
                  "美国失业率次月首个周五、FOMC 月中；LPR / 10Y 国债 / 日线为发布当日；")
-    lines.append("- 每个自然日运行一次（与生产定时一致），周末沿用上一个交易日数据推进确认计数；")
+    lines.append("- 每个自然日按生产主定时 07:43 重演：只使用该时刻已公布的数据——"
+                 "资产日线取上一交易日收盘、10Y 国债/LPR 取前一日、月度数据按发布滞后，"
+                 "严格无未来数据；周末沿用同一份数据推进确认计数；")
     cadence = "每两周（隔周周一）" if m.REPORT_CADENCE == "biweekly" else "每月（第一个周一）"
     lines.append(f"- 固定状态报告节奏：{cadence}，报告周内首个成功日发送（生产常量 REPORT_CADENCE）；")
     lines.append("- 邮件\"生成时间\"统一改写为模拟日 07:43（生产主触发时刻）；")
-    lines.append("- 已知数据限制：① 东财 10Y 国债表当前仅回溯至 2025-01，"
-                 "2024 年时段中国\"宽松启动\"仅由 LPR 判定；"
-                 "② 统计局失业率接口本次不可用，中国\"就业改善/恶化\"两条信号全程缺失。")
+    limits: list[str] = []
+    if start < date(2025, 1, 21):
+        limits.append("东财 10Y 国债表当前仅回溯至 2025-01，"
+                      "2024 年时段中国\"宽松启动\"仅由 LPR 判定")
+    limits.append("统计局失业率接口本次不可用，中国\"就业改善/恶化\"两条信号全程缺失")
+    lines.append("- 已知数据限制：" + "；".join(limits) + "。")
     lines.append("")
     lines.append("**类型统计**：" + "；".join(f"{k} {v} 封" for k, v in kind_counts.most_common()))
     lines.append("")
