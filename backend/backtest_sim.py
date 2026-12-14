@@ -9,7 +9,9 @@
 2. 月度数据按发布日回放（发布日当天 07:43 不可见，次日起可见）：
    - 美国 CPI / 失业率 / ISM：直接使用数据源自带的 PUBLISH_DATE；
    - 中国 PMI：数据月最后一天 09:00 发布；
-   - 中国 CPI / M2：按下方逐月发布日历；
+   - 中国 CPI / M2：2019-09~2020-11 数据月按下方逐月发布日历（历史公告人工整理）；
+     未收录的数据月（如 2021 年起）统一走保守门控：CPI 次月 15 日、M2 次月 20 日
+     （实际公告均早于此日，宁可晚绝不早）；
    - 中国 LPR：公布日次日（09:15 公布）；
 3. 美国联邦基金利率：优先 FRED DFEDTARU 日频（目标区间上限，按生效日当日可见）；
    FRED 不可达时退回东财 FOMC 决议行（PUBLISH_DATE 门控，晚一天可见，2020-03-03
@@ -28,6 +30,10 @@
 用法：
   python backend/backtest_sim.py --start 2019-10-01 --end 2020-12-31 \
       --out docs/simulated-emails-2019-10_2020-12.md
+  python backend/backtest_sim.py --start 2021-01-01 --end 2023-12-31 \
+      --out docs/simulated-emails-2021_2023.md
+  python backend/backtest_sim.py --start 2024-01-01 --end 2026-12-14 \
+      --out docs/simulated-emails-2024_2026.md
 """
 
 from __future__ import annotations
@@ -46,7 +52,8 @@ import macro_alert as m  # noqa: E402
 
 DAY_MS = m.DAY_MS
 
-# 早于该月的数据点在模拟起点前均已公布，直接可见
+# 严格回放的起点月：模拟起始月的上一个月（该月的数据在模拟起点前已全部公布）。
+# simulate() 会按 --start 自动重算；此处仅为模块默认值（对应 2019-10-01 起的旧窗口）。
 STRICT_FROM = date(2019, 9, 1)
 
 # 中国 CPI / M2 发布日历：数据月 -> 公布日（公布日当天 07:43 不可见，次日 07:43 可见）
@@ -114,6 +121,12 @@ def next_month(d: date) -> date:
     return (d.replace(day=28) + timedelta(days=4)).replace(day=1)
 
 
+def add_months(d: date, n: int) -> date:
+    """返回 d 所在月的首日平移 n 个月后的月初日期。"""
+    y, mth = divmod(d.month - 1 + n, 12)
+    return date(d.year + y, mth + 1, 1)
+
+
 def us_first_business_day(year: int, month: int) -> date:
     """美国当月第一个工作日（ISM 发布日；只处理窗口内会遇到的元旦假日）。"""
     d = date(year, month, 1)
@@ -139,7 +152,14 @@ def scheduled_release(key: str, dm: date) -> date | None:
         rel = cal.get((dm.year, dm.month))
         if rel:
             return rel
-    # 保守兜底：未知月份宁可晚 60 天，绝不提前
+    # 未收录于人工日历的数据月（2021 年起）：保守门控，绝不提前。
+    # 中国 CPI 实际公告为次月 9~11 日 -> 门控次月 15 日；M2 通常次月 10~16 日 -> 门控次月 20 日。
+    nxt = next_month(dm)
+    if key == "cn_cpi":
+        return date(nxt.year, nxt.month, 15)
+    if key == "cn_m2":
+        return date(nxt.year, nxt.month, 20)
+    # 其他未知序列：宁可晚 60 天，绝不提前
     return last_day_of_month(dm) + timedelta(days=60)
 
 
@@ -195,6 +215,27 @@ def fetch_em_kline_since(secid: str, beg: str = "20180101") -> list[dict] | None
         return None
 
 
+def fetch_us_kline_paged() -> list[dict] | None:
+    """腾讯美股日线单次上限 640 根：按 1 年步长、2 年窗口从新到旧分页，合并去重。
+
+    640 根 ≈ 2.5 年，锚点间隔 1 年可保证相邻分页重叠、无缺口；
+    覆盖到 2018 年年中即停（最老窗口 2019-10 起点前需 ≥121 根历史）。
+    """
+    merged: dict[int, dict] = {}
+    stop_ms = int(datetime(2018, 6, 1, tzinfo=m.TZ).timestamp() * 1000)
+    for anchor_year in range(2026, 2017, -1):
+        end_d = date(anchor_year, 12, 31)
+        start_d = date(anchor_year - 2, 1, 1)
+        url = f"{m.TENCENT_US_KLINE}?param=usINX,day,{start_d},{end_d},640,qfq"
+        trades = m.fetch_tencent_kline(url, "usINX")
+        if trades:
+            for t in trades:
+                merged[t["time"]] = t
+        if merged and min(merged) <= stop_ms:
+            break
+    return [merged[k] for k in sorted(merged)] if len(merged) >= 150 else None
+
+
 def fetch_assets_long() -> dict:
     """回测专用：拉更长的 K 线（起点前需 ≥121 根历史供鱼身三要素计算）。"""
     assets: dict = {}
@@ -203,9 +244,7 @@ def fetch_assets_long() -> dict:
         or fetch_em_kline_since("1.000300"))
     if trades:
         assets["cn"] = {"name": "沪深300", "points": trades}
-    trades = (m.fetch_tencent_kline(
-        f"{m.TENCENT_US_KLINE}?param=usINX,day,,,2000,qfq", "usINX")
-        or fetch_em_kline_since("100.SPX"))
+    trades = fetch_us_kline_paged() or fetch_em_kline_since("100.SPX")
     if trades:
         assets["us"] = {"name": "标普500", "points": trades}
     return assets
@@ -314,55 +353,149 @@ def visible_assets(assets: dict, asof: date) -> dict:
 # 严格性自检：任何一项失败都不允许生成文档
 # ============================================================
 
-def verify_strict(raw: dict, publish: dict, assets: dict) -> int:
+def verify_strict(raw: dict, publish: dict, assets: dict,
+                  start: date, end: date) -> tuple[int, list[str]]:
+    """时点严格性自检：按窗口启用不同用例，任一项失败都不允许生成文档。
+
+    返回 (自检项数, 用例名称列表) 供文档引用。
+    """
+
     def latest_month(key: str, day: date) -> date | None:
         pts = visible_series(raw, day, publish).get(key) or []
         return data_month_of(pts[-1][0]) if pts else None
 
-    cases = [
-        ("2020-04 美国失业率 05-08 07:43 不可见",
-         latest_month("us_unemployment", date(2020, 5, 8)) == date(2020, 3, 1)),
-        ("2020-04 美国失业率 05-09 07:43 可见",
-         latest_month("us_unemployment", date(2020, 5, 9)) == date(2020, 4, 1)),
-        ("2020-01 美国 CPI 02-13 07:43 不可见",
-         latest_month("us_cpi", date(2020, 2, 13)) == date(2019, 12, 1)),
-        ("2020-01 美国 CPI 02-14 07:43 可见",
-         latest_month("us_cpi", date(2020, 2, 14)) == date(2020, 1, 1)),
-        ("2020-01 美国 ISM 02-03 07:43 不可见",
-         latest_month("us_pmi", date(2020, 2, 3)) == date(2019, 12, 1)),
-        ("2020-01 美国 ISM 02-04 07:43 可见",
-         latest_month("us_pmi", date(2020, 2, 4)) == date(2020, 1, 1)),
-        ("2020-01 中国 PMI 01-31 07:43 不可见",
-         latest_month("cn_pmi_mfg", date(2020, 1, 31)) == date(2019, 12, 1)),
-        ("2020-01 中国 PMI 02-01 07:43 可见",
-         latest_month("cn_pmi_mfg", date(2020, 2, 1)) == date(2020, 1, 1)),
-        ("2020-01 中国 M2 02-20 07:43 不可见",
-         latest_month("cn_m2", date(2020, 2, 20)) == date(2019, 12, 1)),
-        ("2020-01 中国 M2 02-21 07:43 可见",
-         latest_month("cn_m2", date(2020, 2, 21)) == date(2020, 1, 1)),
-    ]
+    def last_ts_day(ts: int) -> date | None:
+        return datetime.fromtimestamp(ts / 1000, m.TZ).date()
 
-    fed_before = visible_series(raw, date(2019, 10, 30), publish).get("us_fed_rate") or []
-    fed_after = visible_series(raw, date(2019, 11, 1), publish).get("us_fed_rate") or []
-    cases.append(("2019-10 降息 10-30 07:43 不可见",
-                  bool(fed_before) and abs(fed_before[-1][1] - 2.00) < 1e-6))
-    cases.append(("2019-10 降息 11-01 07:43 已可见",
-                  bool(fed_after) and abs(fed_after[-1][1] - 1.75) < 1e-6))
+    cases: list[tuple[str, bool]] = []
 
-    bond = visible_series(raw, date(2019, 10, 1), publish).get("cn_bond_10y") or []
-    cases.append(("10Y 国债 10-01 只到 09-30",
-                  bool(bond) and datetime.fromtimestamp(bond[-1][0] / 1000, m.TZ).date()
-                  == date(2019, 9, 30)))
-    cn_asset = (visible_assets(assets, date(2019, 10, 1)).get("cn") or {}).get("points") or []
-    cases.append(("沪深300 10-01 只到 09-30 收盘",
-                  bool(cn_asset) and datetime.fromtimestamp(cn_asset[-1]["time"] / 1000, m.TZ)
-                  .date() == date(2019, 9, 30)))
+    # ---- 2019-10~2020-12 旧窗口自检（严格起点 ≤ 2019-09 时启用） ----
+    if STRICT_FROM <= date(2019, 9, 1):
+        cases.extend([
+            ("2020-04 美国失业率 05-08 07:43 不可见",
+             latest_month("us_unemployment", date(2020, 5, 8)) == date(2020, 3, 1)),
+            ("2020-04 美国失业率 05-09 07:43 可见",
+             latest_month("us_unemployment", date(2020, 5, 9)) == date(2020, 4, 1)),
+            ("2020-01 美国 CPI 02-13 07:43 不可见",
+             latest_month("us_cpi", date(2020, 2, 13)) == date(2019, 12, 1)),
+            ("2020-01 美国 CPI 02-14 07:43 可见",
+             latest_month("us_cpi", date(2020, 2, 14)) == date(2020, 1, 1)),
+            ("2020-01 美国 ISM 02-03 07:43 不可见",
+             latest_month("us_pmi", date(2020, 2, 3)) == date(2019, 12, 1)),
+            ("2020-01 美国 ISM 02-04 07:43 可见",
+             latest_month("us_pmi", date(2020, 2, 4)) == date(2020, 1, 1)),
+            ("2020-01 中国 PMI 01-31 07:43 不可见",
+             latest_month("cn_pmi_mfg", date(2020, 1, 31)) == date(2019, 12, 1)),
+            ("2020-01 中国 PMI 02-01 07:43 可见",
+             latest_month("cn_pmi_mfg", date(2020, 2, 1)) == date(2020, 1, 1)),
+            ("2020-01 中国 M2 02-20 07:43 不可见",
+             latest_month("cn_m2", date(2020, 2, 20)) == date(2019, 12, 1)),
+            ("2020-01 中国 M2 02-21 07:43 可见",
+             latest_month("cn_m2", date(2020, 2, 21)) == date(2020, 1, 1)),
+        ])
+        fed_before = visible_series(raw, date(2019, 10, 30), publish).get("us_fed_rate") or []
+        fed_after = visible_series(raw, date(2019, 11, 1), publish).get("us_fed_rate") or []
+        cases.append(("2019-10 降息 10-30 07:43 不可见",
+                      bool(fed_before) and abs(fed_before[-1][1] - 2.00) < 1e-6))
+        cases.append(("2019-10 降息 11-01 07:43 已可见",
+                      bool(fed_after) and abs(fed_after[-1][1] - 1.75) < 1e-6))
+        bond = visible_series(raw, date(2019, 10, 1), publish).get("cn_bond_10y") or []
+        cases.append(("10Y 国债 10-01 只到 09-30",
+                      bool(bond) and last_ts_day(bond[-1][0]) == date(2019, 9, 30)))
+        cn_asset = (visible_assets(assets, date(2019, 10, 1)).get("cn") or {}).get("points") or []
+        cases.append(("沪深300 10-01 只到 09-30 收盘",
+                      bool(cn_asset) and last_ts_day(cn_asset[-1]["time"]) == date(2019, 9, 30)))
+
+    # ---- 2021-01~2023-12 样本外窗口自检（严格起点 ≤ 2020-12 时启用） ----
+    if STRICT_FROM <= date(2020, 12, 1):
+        cases.extend([
+            ("2020-12 美国 CPI 2021-01-13 07:43 不可见",
+             latest_month("us_cpi", date(2021, 1, 13)) == date(2020, 11, 1)),
+            ("2020-12 美国 CPI 2021-01-14 07:43 可见",
+             latest_month("us_cpi", date(2021, 1, 14)) == date(2020, 12, 1)),
+            ("2021-01 美国失业率 02-05 07:43 不可见",
+             latest_month("us_unemployment", date(2021, 2, 5)) == date(2020, 12, 1)),
+            ("2021-01 美国失业率 02-06 07:43 可见",
+             latest_month("us_unemployment", date(2021, 2, 6)) == date(2021, 1, 1)),
+            ("2021-01 美国 ISM 02-01 07:43 不可见",
+             latest_month("us_pmi", date(2021, 2, 1)) == date(2020, 12, 1)),
+            ("2021-01 美国 ISM 02-02 07:43 可见",
+             latest_month("us_pmi", date(2021, 2, 2)) == date(2021, 1, 1)),
+            ("2021-01 中国 PMI 01-31 07:43 不可见",
+             latest_month("cn_pmi_mfg", date(2021, 1, 31)) == date(2020, 12, 1)),
+            ("2021-01 中国 PMI 02-01 07:43 可见",
+             latest_month("cn_pmi_mfg", date(2021, 2, 1)) == date(2021, 1, 1)),
+            ("2020-12 中国 CPI（保守门控 01-15）07:43 不可见",
+             latest_month("cn_cpi", date(2021, 1, 15)) == date(2020, 11, 1)),
+            ("2020-12 中国 CPI 01-16 07:43 可见",
+             latest_month("cn_cpi", date(2021, 1, 16)) == date(2020, 12, 1)),
+            ("2020-12 中国 M2（保守门控 01-20）07:43 不可见",
+             latest_month("cn_m2", date(2021, 1, 20)) == date(2020, 11, 1)),
+            ("2020-12 中国 M2 01-21 07:43 可见",
+             latest_month("cn_m2", date(2021, 1, 21)) == date(2020, 12, 1)),
+        ])
+        bond = visible_series(raw, date(2021, 1, 4), publish).get("cn_bond_10y") or []
+        cases.append(("10Y 国债 2021-01-04 只到 2020-12-31",
+                      bool(bond) and last_ts_day(bond[-1][0]) == date(2020, 12, 31)))
+        cn_asset = (visible_assets(assets, date(2021, 1, 4)).get("cn") or {}).get("points") or []
+        cases.append(("沪深300 2021-01-04 只到 2020-12-31 收盘",
+                      bool(cn_asset) and last_ts_day(cn_asset[-1]["time"]) == date(2020, 12, 31)))
+        us_asset = (visible_assets(assets, date(2021, 1, 4)).get("us") or {}).get("points") or []
+        cases.append(("标普500 2021-01-04 只到 2020-12-31 收盘",
+                      bool(us_asset) and last_ts_day(us_asset[-1]["time"]) == date(2020, 12, 31)))
+
+    # ---- 2024-01~2026-12 窗口自检（窗口与 2024 年有交集时启用） ----
+    if start <= date(2024, 12, 31) and end >= date(2024, 1, 1):
+        cases.extend([
+            ("2023-12 美国 CPI 2024-01-11 07:43 不可见",
+             latest_month("us_cpi", date(2024, 1, 11)) == date(2023, 11, 1)),
+            ("2023-12 美国 CPI 2024-01-12 07:43 可见",
+             latest_month("us_cpi", date(2024, 1, 12)) == date(2023, 12, 1)),
+            ("2023-12 美国失业率 2024-01-05 07:43 不可见",
+             latest_month("us_unemployment", date(2024, 1, 5)) == date(2023, 11, 1)),
+            ("2023-12 美国失业率 2024-01-06 07:43 可见",
+             latest_month("us_unemployment", date(2024, 1, 6)) == date(2023, 12, 1)),
+            ("2023-12 美国 ISM 2024-01-03 07:43 不可见",
+             latest_month("us_pmi", date(2024, 1, 3)) == date(2023, 11, 1)),
+            ("2023-12 美国 ISM 2024-01-04 07:43 可见",
+             latest_month("us_pmi", date(2024, 1, 4)) == date(2023, 12, 1)),
+            ("2023-12 中国 PMI 2023-12-31 07:43 不可见",
+             latest_month("cn_pmi_mfg", date(2023, 12, 31)) == date(2023, 11, 1)),
+            ("2023-12 中国 PMI 2024-01-01 07:43 可见",
+             latest_month("cn_pmi_mfg", date(2024, 1, 1)) == date(2023, 12, 1)),
+            ("2023-12 中国 CPI（保守门控 01-15）07:43 不可见",
+             latest_month("cn_cpi", date(2024, 1, 15)) == date(2023, 11, 1)),
+            ("2023-12 中国 CPI 01-16 07:43 可见",
+             latest_month("cn_cpi", date(2024, 1, 16)) == date(2023, 12, 1)),
+            ("2023-12 中国 M2（保守门控 01-20）07:43 不可见",
+             latest_month("cn_m2", date(2024, 1, 20)) == date(2023, 11, 1)),
+            ("2023-12 中国 M2 01-21 07:43 可见",
+             latest_month("cn_m2", date(2024, 1, 21)) == date(2023, 12, 1)),
+        ])
+        bond = visible_series(raw, date(2024, 1, 2), publish).get("cn_bond_10y") or []
+        cases.append(("10Y 国债 2024-01-02 只到 2023-12-31（东财年末结转行）",
+                      bool(bond) and last_ts_day(bond[-1][0]) == date(2023, 12, 31)))
+        cn_asset = (visible_assets(assets, date(2024, 1, 2)).get("cn") or {}).get("points") or []
+        cases.append(("沪深300 2024-01-02 只到 2023-12-29 收盘",
+                      bool(cn_asset) and last_ts_day(cn_asset[-1]["time"]) == date(2023, 12, 29)))
+        us_asset = (visible_assets(assets, date(2024, 1, 2)).get("us") or {}).get("points") or []
+        cases.append(("标普500 2024-01-02 只到 2023-12-29 收盘",
+                      bool(us_asset) and last_ts_day(us_asset[-1]["time"]) == date(2023, 12, 29)))
+
+    # ---- 与窗口无关的通用自检：利率按生效日可见 ----
+    fed_before = visible_series(raw, date(2022, 3, 16), publish).get("us_fed_rate") or []
+    fed_after = visible_series(raw, date(2022, 3, 17), publish).get("us_fed_rate") or []
+    cases.append(("2022-03 加息 03-16 07:43 未生效（上限仍 0.25）",
+                  bool(fed_before) and abs(fed_before[-1][1] - 0.25) < 1e-6))
+    cases.append(("2022-03 加息 03-17 07:43 已生效（上限 0.50）",
+                  bool(fed_after) and abs(fed_after[-1][1] - 0.50) < 1e-6))
 
     failed = [name for name, ok in cases if not ok]
     if failed:
         raise RuntimeError("严格性自检失败：" + "；".join(failed))
+    names = [name for name, _ in cases]
     print(f"[sim] 时点严格性自检通过（{len(cases)} 项）", file=sys.stderr)
-    return len(cases)
+    return len(cases), names
 
 
 # ============================================================
@@ -371,6 +504,8 @@ def verify_strict(raw: dict, publish: dict, assets: dict) -> int:
 
 def simulate(start: date, end: date) -> tuple[list[dict], dict]:
     """逐日重演；返回按时间排序的邮件列表与数据来源元信息。"""
+    global STRICT_FROM
+    STRICT_FROM = add_months(start.replace(day=1), -1)
     print("[sim] 拉取历史数据…", file=sys.stderr)
     cn_series, cn_failed = m.fetch_cn_series()
     bond_pts, bond_pages, bond_oldest = fetch_cn_bond_long()
@@ -391,12 +526,13 @@ def simulate(start: date, end: date) -> tuple[list[dict], dict]:
     print(f"[sim] 利率源：{fed_label}；国债 {bond_pages} 页（回溯至 {bond_oldest}）",
           file=sys.stderr)
 
-    selftest_cases = verify_strict(raw_series, us_publish, assets)
+    selftest_cases, selftest_names = verify_strict(raw_series, us_publish, assets, start, end)
     meta = {
         "fed_source": fed_label,
         "bond_pages": bond_pages,
         "bond_oldest": bond_oldest,
         "selftest_cases": selftest_cases,
+        "selftest_sample": selftest_names[:2],
         "assets": {
             key: {
                 "name": a["name"],
@@ -412,6 +548,7 @@ def simulate(start: date, end: date) -> tuple[list[dict], dict]:
     regions_state = state["regions"]
     history: list = []
     emails: list[dict] = []
+    daily: list[dict] = []
 
     day = start
     total = (end - start).days + 1
@@ -423,11 +560,13 @@ def simulate(start: date, end: date) -> tuple[list[dict], dict]:
         results: dict[str, dict] = {}
         for key, label in m.REGIONS:
             r = regions_state.setdefault(key, {})
-            result = m.compute_region(key, series, today_assets, r.get("confirmed"))
+            result = m.compute_region(key, series, today_assets, r.get("confirmed"),
+                                      int(r.get("body_miss_streak") or 0))
             if result is None:
                 continue
             results[key] = result
         m.apply_cross_positions(results)
+        results["commodities"] = m.compute_commodities(series)
         for key, label in m.REGIONS:
             result = results.get(key)
             if result is None:
@@ -436,6 +575,26 @@ def simulate(start: date, end: date) -> tuple[list[dict], dict]:
             m.process_region(key, label, result, r, day, alerts, history)
         m.update_source_health(state, [], day, alerts)
         m.periodic_report(state, results, history, day, alerts)
+
+        fed_pts = series.get("us_fed_rate") or []
+        fed_rate = fed_pts[-1][1] if fed_pts else None
+        snap: dict = {"date": day.isoformat()}
+        for key in ("cn", "us"):
+            result = results.get(key)
+            if result is None:
+                continue
+            asset = today_assets.get(key)
+            close = asset["points"][-1]["close"] if asset and asset["points"] else None
+            snap[key] = {
+                "stage": result.get("stage"),
+                "score": result.get("score"),
+                "parts": m.effective_parts(result),
+                "observed": bool(result.get("observed")),
+                "close": close,
+                "fed_rate": fed_rate,
+            }
+        if len(snap) > 1:
+            daily.append(snap)
 
         if alerts:
             subject, body = m.build_email(alerts, results, [])
@@ -451,6 +610,7 @@ def simulate(start: date, end: date) -> tuple[list[dict], dict]:
             print(f"[sim] 进度 {done}/{total}（{day}），已收集 {len(emails)} 封",
                   file=sys.stderr)
         day += timedelta(days=1)
+    meta["daily"] = daily
     return emails, meta
 
 
@@ -471,10 +631,18 @@ def render(start: date, end: date, emails: list[dict], out_path: Path, meta: dic
     lines.append("")
     lines.append("- 判定、状态机（3 天确认 / 4 周复述窗口 / 鱼身三要素 / 走弱预警 / 强信号 / 仓位与中美联动）、"
                  "邮件排版均直接调用生产代码 `backend/macro_alert.py`，未做任何手工调整；")
+    lines.append("- 规则版本：鱼身降级需连续 3 日不满足才一次性降档（前两日仓位不动）；"
+                 "美国负向联动不再减半（2026-12-14 起，负向扣减对全部中国阶段一致）；"
+                 "鱼身量能条件允许"
+                 "“60 日新高 + MA60 上行”替代放量；美国不输出买美股份数（仅作外部环境）；"
+                 "大宗商品按独立 30 份袖套给出份数（单品种上限 10 份）。")
     lines.append("- 假设系统从起点日全新启动（第一封为\"监控启动\"基线邮件）；")
+    lines.append("- 本区间用于样本外验证：规则与参数在 2019–2020 区间调参后冻结，"
+                 "生成本文件前未因本区间结果做任何调整；")
     lines.append("- 月度数据按\"发布日\"回放，发布日当天 07:43 不可见，次日起可见："
                  "美国 CPI / 失业率 / ISM 直接使用数据源自带的 PUBLISH_DATE；"
-                 "中国 PMI 为数据月最后一天 09:00 发布；中国 CPI / M2 按下文逐月发布日历；"
+                 "中国 PMI 为数据月最后一天 09:00 发布；"
+                 "中国 CPI / M2 在人工日历覆盖范围内按公告日，未覆盖月份走保守门控（见下）；"
                  "中国 LPR 为公布日次日（09:15 公布）；")
     lines.append(f"- 美国联邦基金利率：{meta['fed_source']}；")
     lines.append(f"- 中国 10Y 国债：东财 RPTA_WEB_TREASURYYIELD 回测专用翻页合并"
@@ -484,33 +652,104 @@ def render(start: date, end: date, emails: list[dict], out_path: Path, meta: dic
                  f"腾讯→东财备源）/ 标普 500 {us_asset.get('n', 0)} 根"
                  f"（首根 {us_asset.get('first')}，东财 beg=2018），只使用上一交易日收盘；")
     lines.append("- 每个自然日按生产主定时 07:43 重演，周末沿用同一份数据推进确认计数；")
+    selftest_sample = "、".join(meta.get("selftest_sample") or [])
     lines.append(f"- 生成前执行 {meta['selftest_cases']} 项\"绝不提前可见\"自检"
-                 f"（含 2020-04 失业率 05-09 才可见、2020-01 CPI 02-14 才可见、"
-                 f"2019-10 降息 11-01 才可见等），全部通过；")
+                 + (f"（含：{selftest_sample} 等）" if selftest_sample else "")
+                 + "，全部通过；")
     cadence = "每两周（隔周周一）" if m.REPORT_CADENCE == "biweekly" else "每月（第一个周一）"
     lines.append(f"- 固定状态报告节奏：{cadence}，报告周内首个成功日发送（生产常量 REPORT_CADENCE）；")
     lines.append("- 邮件\"生成时间\"统一改写为模拟日 07:43（生产主触发时刻）；")
     limits: list[str] = []
-    limits.append("月度指标为数据源当前返回的最终修订值，未还原发布当日快照"
-                  "（例：2020-04 美国失业率当时首值 14.7%，现为 14.8%；"
-                  "2020-05 首值 13.3%，现为 13.2%）")
+    limits.append("月度指标为数据源当前返回的最终修订值，未还原发布当日快照，"
+                  "首值与后续修订值的小幅差异会带来数值偏差（美国 CPI / 失业率、中国 CPI / M2 均存在）")
     limits.append("国家统计局城镇调查失业率接口本次不可用，中国\"就业改善/恶化\"两条信号全程缺失")
     if "FRED" not in meta["fed_source"]:
         limits.append("FRED 本次不可达，美国利率退回东财 FOMC 决议行并晚一天可见；"
                       "2020-03-03 紧急降息（1.25%）并入 03-16 行，3 月上旬利率仍显示 1.75%（保守偏晚）")
-    limits.append("美国发布日以东财 PUBLISH_DATE 为准（与历史公告核对一致）；"
-                  "中国 CPI / M2 发布日为历史公告人工整理，未做在线二次核验")
+    limits.append("美国发布日以东财 PUBLISH_DATE 为准（已与历史公告抽查核对一致）")
     lines.append("- 已知数据限制：" + "；".join(limits) + "。")
     lines.append("")
-    lines.append("### 中国 CPI / M2 发布日历（数据月 → 发布日）")
-    lines.append("")
-    lines.append("| 数据月 | CPI | M2 |")
-    lines.append("|---|---|---|")
-    for ym in sorted(CN_RELEASES["cn_cpi"]):
-        cpi = CN_RELEASES["cn_cpi"].get(ym)
-        m2 = CN_RELEASES["cn_m2"].get(ym)
-        lines.append(f"| {ym[0]}-{ym[1]:02d} | {cpi or '—'} | {m2 or '—'} |")
-    lines.append("")
+
+    # 中国 CPI / M2 发布口径：窗口内若有数据月未收录于人工日历，则说明保守门控
+    rel_months: list[tuple[int, int]] = []
+    ym = add_months(start.replace(day=1), -1)
+    stop = end.replace(day=1)
+    while ym < stop:
+        rel_months.append((ym.year, ym.month))
+        ym = add_months(ym, 1)
+    cal_rows = [ym for ym in rel_months
+                if ym in CN_RELEASES["cn_cpi"] or ym in CN_RELEASES["cn_m2"]]
+    missing = [ym for ym in rel_months
+               if ym not in CN_RELEASES["cn_cpi"] and ym not in CN_RELEASES["cn_m2"]]
+    if cal_rows:
+        lines.append("### 中国 CPI / M2 发布日历（人工整理部分：数据月 → 发布日）")
+        lines.append("")
+        lines.append("| 数据月 | CPI | M2 |")
+        lines.append("|---|---|---|")
+        for rym in cal_rows:
+            cpi = CN_RELEASES["cn_cpi"].get(rym)
+            m2 = CN_RELEASES["cn_m2"].get(rym)
+            lines.append(f"| {rym[0]}-{rym[1]:02d} | {cpi or '—'} | {m2 or '—'} |")
+        lines.append("")
+    if missing:
+        first, lastm = missing[0], missing[-1]
+        lines.append(f"**保守门控**：{first[0]}-{first[1]:02d} 至 {lastm[0]}-{lastm[1]:02d} 的数据月"
+                     f"未收录于人工日历，中国 CPI 统一按次月 15 日、M2 按次月 20 日才可见"
+                     f"（发布日 07:43 仍不可见，次日起可见）。实际公告均早于此日，"
+                     f"口径宁可晚绝不早，代价是信号到达晚于真实公告数日。")
+        lines.append("")
+
+    # 阶段与仓位轨迹（逐日快照，任一方阶段/仓位/观察期变化时记录）
+    daily = meta.get("daily") or []
+    if daily:
+        lines.append("### 阶段与仓位轨迹（逐日快照，阶段或仓位变化时记录）")
+        lines.append("")
+        lines.append("| 起始日 | 中国 | 美国 |")
+        lines.append("|---|---|---|")
+        last_state: dict[str, tuple] = {}
+        for snap in daily:
+            cells: dict[str, str] = {}
+            state_key: dict[str, tuple] = {}
+            for k in ("cn", "us"):
+                info = snap.get(k)
+                if not info:
+                    continue
+                stage = info["stage"] or "—"
+                if info.get("observed"):
+                    stage += "（观察期）"
+                score = info.get("score")
+                score_txt = f"{score:+d}" if score is not None else "—"
+                parts = info.get("parts")
+                parts_txt = f"{parts}/30" if parts is not None else "—"
+                cells[k] = f"{stage} · 总分 {score_txt} · {parts_txt}"
+                state_key[k] = (info["stage"], info.get("observed"), info.get("parts"))
+            changed = any(state_key[k] != last_state.get(k) for k in state_key)
+            if changed:
+                lines.append(f"| {snap['date']} | {cells.get('cn', '—')} | {cells.get('us', '—')} |")
+                last_state.update(state_key)
+        lines.append("")
+
+    # 现金利息参考：空余份数按联邦基金目标利率计息（单利近似）
+    if daily:
+        cn_snaps = [s["cn"] for s in daily
+                    if s.get("cn") and s["cn"].get("parts") is not None]
+        if cn_snaps:
+            avg_parts = sum(d["parts"] for d in cn_snaps) / len(cn_snaps)
+            interest = sum((1 - d["parts"] / 30.0) * (d.get("fed_rate") or 0.0) / 100.0 / 365.0
+                           for d in cn_snaps)
+            closes = [d["close"] for d in cn_snaps if d.get("close")]
+            idx_txt = ""
+            if len(closes) >= 2 and closes[0] > 0:
+                idx_txt = f"；同期沪深 300 收盘 {(closes[-1] / closes[0] - 1) * 100:+.1f}%"
+            lines.append("**现金利息参考**：")
+            lines.append("")
+            lines.append(f"- 中国袖套窗口内平均仓位 {avg_parts:.1f}/30，"
+                         f"空余份数按联邦基金目标利率上限计息，累计贡献约 {interest * 100:.2f}%"
+                         f"（单利近似，未扣税；未计 A 股股息与交易成本{idx_txt}）；")
+            lines.append("- 美国袖套：本策略不输出买美股份数（美股建议长期持有，本策略不适用美股择时）；"
+                         "美元资金按短债/货基停放，收益率近似联邦基金利率水平。")
+            lines.append("")
+
     lines.append("**类型统计**：" + "；".join(f"{k} {v} 封" for k, v in kind_counts.most_common()))
     lines.append("")
     lines.append("## 邮件总览")

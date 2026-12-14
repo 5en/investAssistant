@@ -68,6 +68,11 @@ private val SecondaryOrange = Color(0xFFFB8C00)
 private val timeWindows = listOf("1Y" to 365L, "3Y" to 1095L, "5Y" to 1825L, "10Y" to 3650L)
 private val regionTabs = listOf("中国", "美国")
 
+// 美国档位仅作外部环境输入（与后端 compute_region 的美国 advice 同文案）
+private const val US_EXTERNAL_ADVICE =
+    "美国仅作外部环境输入：用于对中国指数仓位的联动判断与大宗商品（金/银/铜）影响判断；" +
+        "美股建议长期持有，本策略不适用美股择时"
+
 /**
  * 宏观周期页：中美周期定位（鱼头 / 鱼身 / 鱼尾，鱼身含利率+量价三要素确认）
  * + 宏观指标图表（每项标注对资产的影响）。
@@ -148,6 +153,7 @@ fun MacroScreen(viewModel: MacroViewModel = viewModel()) {
             } else {
                 // 周期定位（中美 8 信号）
                 item { CycleCard(data) }
+                item { CommodityCard(data) }
                 item { TimeWindowSelector(windowKey) { windowKey = it } }
                 item { OtherDataHeader() }
                 item { RegionSelector(regionIndex) { regionIndex = it } }
@@ -264,14 +270,8 @@ private fun CycleCard(data: MacroData) {
     }
     val preBodyCap = if (bodyNear) BODY_NEAR_POSITION_PARTS else DUAL_HEAD_POSITION_PARTS
     if (cnBaseParts != null) {
-        val delta = when (usStage) {
-            "鱼身" -> CROSS_BODY_BONUS_PARTS
-            "鱼头区域" -> CROSS_HEAD_BONUS_PARTS
-            "中性" -> CROSS_NEUTRAL_CUT_PARTS
-            "偏鱼尾" -> CROSS_WEAK_CUT_PARTS
-            "鱼尾风险区" -> CROSS_TAIL_CUT_PARTS
-            else -> 0
-        }
+        // 联动份数：按美国档位分档扣减（2026-12-14 起负向扣减不再按中国阶段减半）
+        val delta = crossDeltaFor(usStage)
         val adjusted = (cnBaseParts + delta).let { p ->
             (if (cnStage != "鱼身") minOf(p, preBodyCap) else p).coerceIn(0, 30)
         }
@@ -287,10 +287,6 @@ private fun CycleCard(data: MacroData) {
         }
         cnParts = adjusted
     }
-    val usParts = when {
-        cnStage == "鱼头区域" && usStage == "鱼头区域" -> DUAL_HEAD_POSITION_PARTS
-        else -> usStage?.let { suggestedPositionParts(it) }
-    }
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
@@ -298,9 +294,77 @@ private fun CycleCard(data: MacroData) {
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("周期定位 · 鱼头 / 鱼身 / 鱼尾", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            us?.let { ScoreBlock("美国", it, usConfirm, usParts, null) }
+            us?.let { ScoreBlock("美国（外部环境）", it, usConfirm, null, null, US_EXTERNAL_ADVICE) }
             if (us != null && cn != null) HorizontalDivider()
             cn?.let { ScoreBlock("中国", it, cnConfirm, cnParts, cnCrossNote) }
+        }
+    }
+}
+
+// ============ 大宗商品袖套卡 ============
+
+@Composable
+private fun CommodityCard(data: MacroData) {
+    val advices = remember(data) { computeCommodities(data) }
+    if (advices.isEmpty()) return
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        )
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("大宗商品 · 独立 30 份袖套", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(4.dp))
+                InfoDot("大宗商品袖套", commoditySleeveInfo())
+            }
+            Text(
+                "与 A 股袖套分开核算；单品种上限 $COMMODITY_CAP_PARTS 份，" +
+                    "环境基准：强顺风 8~10 / 顺风 5~7 / 中性 2~4 / 逆风 0~2",
+                fontSize = 10.sp,
+                color = NeutralGray
+            )
+            advices.forEach { advice ->
+                val color = when (advice.env) {
+                    "强顺风", "顺风" -> BullRed
+                    "中性" -> NeutralGray
+                    else -> BearGreen
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(advice.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(8.dp))
+                        Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
+                            Text(
+                                "${advice.env}  ${if (advice.score > 0) "+" else ""}${advice.score} 分",
+                                color = color,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "建议 ${advice.parts}/$COMMODITY_SLEEVE_PARTS 份",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = color
+                        )
+                    }
+                    Text(
+                        advice.reasons.joinToString("；"),
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = NeutralGray
+                    )
+                }
+            }
+            Text(
+                "袖套合计 ${advices.sumOf { it.parts }}/$COMMODITY_SLEEVE_PARTS 份，" +
+                    "金银铜各自独立上限、不影响 A 股仓位",
+                fontSize = 10.sp,
+                color = NeutralGray
+            )
         }
     }
 }
@@ -311,7 +375,8 @@ private fun ScoreBlock(
     score: RegionScore,
     bodyConfirm: BodyConfirm?,
     positionParts: Int?,
-    crossNote: String?
+    crossNote: String?,
+    adviceOverride: String? = null
 ) {
     val bodyConfirmed = bodyConfirm?.allConfirmed == true
     val effectiveStage = if (bodyConfirmed) "鱼身" else score.verdict
@@ -348,8 +413,12 @@ private fun ScoreBlock(
             }
         }
         Text(
-            if (bodyConfirmed) "鱼身主升确认：三要素齐备，属于历史上最值得持有的阶段；后续紧盯量能与低点是否维持，任一要素走坏需重新评估"
-            else score.advice,
+            when {
+                adviceOverride != null -> adviceOverride
+                bodyConfirmed ->
+                    "鱼身主升确认：三要素齐备，属于历史上最值得持有的阶段；后续紧盯量能与低点是否维持，任一要素走坏需重新评估"
+                else -> score.advice
+            },
             fontSize = 11.sp,
             color = NeutralGray
         )
@@ -371,8 +440,8 @@ private fun ScoreBlock(
         }
         if (bodyWeak) {
             Text(
-                "鱼身观察期：若已确认鱼身且要素走弱，先降档至 $BODY_WEAK_POSITION_PARTS/30 份（5 成），" +
-                    "分批减仓（如分 2~3 笔）；要素修复则维持鱼身",
+                "鱼身观察期：要素走弱前两日仅预警、仓位不动；连续 3 日不满足才一次性降档至 " +
+                    "$BODY_WEAK_POSITION_PARTS/30 份（5 成，可分 2~3 笔卖出）；要素修复则维持鱼身",
                 fontSize = 10.sp,
                 lineHeight = 15.sp,
                 color = SecondaryOrange

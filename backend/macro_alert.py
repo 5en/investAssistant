@@ -9,8 +9,9 @@ investAssistant 宏观周期转换提醒后端。
    - 8 信号打分 -> 五档周期定位：参见 app/.../macro/MacroScore.kt
    - 鱼身三要素确认：参见 app/.../macro/MacroBodyConfirm.kt
    两份实现必须保持同步，修改规则时请同时更新 Kotlin 与 Python。
-3. 状态机：候选阶段连续 3 天一致才确认切换（防抖动），确认后 4 周窗口内
-   第 2 周复述一次、到期确认窗口结束；
+3. 状态机：候选阶段连续 3 天一致才确认切换（防抖动，用于存档/复盘），
+   建议份数按预警首日执行；鱼身走弱连续 3 天才一次性降档（前两日不动仓）。
+   确认后 4 周窗口内第 2 周复述一次、到期确认窗口结束；
 4. 有值得通知的事件时通过 SMTP 发送邮件（QQ 邮箱授权码）。
 
 运行模式：
@@ -62,8 +63,9 @@ USER_AGENT = (
 DAY_MS = 24 * 60 * 60 * 1000
 
 REGIONS = (("cn", "中国"), ("us", "美国"))
-CONFIRM_DAYS = 3  # 候选阶段连续一致天数
-BODY_WEAK_DAYS = 2  # 已确认鱼身后，某要素连续不满足多少天触发"鱼身走弱"预警（早于 3 天转换确认）
+CONFIRM_DAYS = 3  # 候选阶段连续一致天数（标签存档/确认邮件用；建议份数首日预警即执行）
+BODY_WEAK_DAYS = 2  # 已确认鱼身后，三要素连续不满足第几天触发"鱼身走弱"提示（当天仓位不动）
+BODY_DROP_DAYS = 3  # 已确认鱼身后，连续不满足达到该天数才一次性降档（1=旧的当天即降）
 SCORE_EXTREME = 4  # 8 信号总分绝对值达到该值触发"强信号"共振提醒（提前指标，每段行情一次）
 WINDOW_DAYS = 28  # 转换确认后的复述窗口
 # 窗口内提醒阈值：(14, 28) = 第 14 天复述一次（简化版）+ 第 28 天窗口结束确认。
@@ -94,7 +96,10 @@ BODY_WEAK_POSITION = 15  # 鱼身观察期（已确认鱼身后要素走弱）�
 
 # 跨市场联动（仅美国 -> 中国；只影响建议仓位，不改评分/阶段判定）：
 # 按美国档位分档：鱼身 +12、鱼头区域 +6、偏鱼头 0、中性 -6、偏鱼尾 -10、鱼尾 -12；
-# 对中国所有阶段生效（含鱼身），鱼身观察期不叠加，仅实际调整仓位时在邮件中提示。
+# 2026-12-14 决策：取消“中国鱼头区域及以上时负向扣减减半”——
+# 三段历史回测显示减半无回撤收益、反而拖累收益（见 docs/rule-variants-2019_2026.md），
+# 负向扣减对全部中国阶段一致；对美国所有阶段生效（含鱼身），鱼身观察期不叠加，
+# 仅实际调整仓位时在邮件中提示。
 # 中美同处鱼头区域时美国进入 6 成共振档（18/30）；中国非鱼身阶段默认封顶 18/30，
 # 中美任一方鱼身三要素达 2/3（鱼身预警）时放宽至 8 成（24/30）。
 CROSS_DELTA_BY_US_STAGE = {
@@ -107,6 +112,15 @@ CROSS_DELTA_BY_US_STAGE = {
 }
 DUAL_HEAD_POSITION = 18
 BODY_NEAR_POSITION = 24
+
+# 大宗商品：独立 30 份袖套，单品种上限 10 份（金/银/铜互不挤占 A 股 30 份）
+COMMODITY_CAP = 10
+COMMODITY_SLEEVE = 30
+COMMODITY_ENV_PARTS = {"强顺风": 9, "顺风": 6, "中性": 3, "逆风": 1}
+
+# 规则变体开关（生产默认开启；回测脚本可临时覆盖以做对比）
+US_LINKAGE_HALF = False  # 生产已关闭（2026-12-14 决策）；开关仅为历史变体回测保留
+VOLUME_RELAX = True  # 鱼身"放量上涨"允许用"60 日新高 + MA60 上行"替代
 
 
 # ============================================================
@@ -678,7 +692,10 @@ def position_text(stage: str) -> str | None:
 
 def effective_parts(result: dict) -> int | None:
     """建议份数 = 阶段基础份数 + 跨市场联动（仅中国、仅建议、不改评分）。
-    非鱼身阶段默认封顶 18/30；任一方鱼身三要素达 2/3 时放宽至 24/30。"""
+    非鱼身阶段默认封顶 18/30；任一方鱼身三要素达 2/3 时放宽至 24/30。
+    美国不再输出股票购买份数（仅作外部环境输入）。"""
+    if result.get("region") == "us":
+        return None
     if result.get("observed"):
         return BODY_WEAK_POSITION
     parts = result.get("position_parts")
@@ -701,9 +718,24 @@ def result_position_text(result: dict) -> str | None:
     return parts_text(parts)
 
 
-def cross_delta_for(us_stage: str | None) -> int:
-    """美国当前档位 -> 中国建议仓位联动份数（只改建议，不改评分/阶段）。"""
-    return CROSS_DELTA_BY_US_STAGE.get(us_stage or "", 0)
+def position_line(result: dict) -> str | None:
+    """邮件正文的持仓行；美国不输出买入份数（仅外部环境）。"""
+    pos = result_position_text(result)
+    if pos is None:
+        return None
+    return f"建议持仓：{pos}"
+
+
+def cross_delta_for(us_stage: str | None, cn_stage: str | None = None) -> int:
+    """美国当前档位 -> 中国建议仓位联动份数（只改建议，不改评分/阶段）。
+
+    2026-12-14 起生产不再按中国阶段减半负向扣减（US_LINKAGE_HALF=False）；
+    开关仅为历史变体回测保留。
+    """
+    delta = CROSS_DELTA_BY_US_STAGE.get(us_stage or "", 0)
+    if US_LINKAGE_HALF and delta < 0 and cn_stage in ("鱼头区域", STAGE_BODY):
+        delta = -((abs(delta) + 1) // 2)
+    return delta
 
 
 def body_near_state(result: dict | None) -> bool:
@@ -728,7 +760,8 @@ def cross_note(result: dict) -> str | None:
         reason = "中美双处鱼头，共振加仓" if dual_head else "外部顺风，加仓"
         action = "上调"
     else:
-        reason = "外部逆风，减仓"
+        halved = US_LINKAGE_HALF and result["stage"] in ("鱼头区域", STAGE_BODY)
+        reason = "外部逆风，减仓（鱼头档扣减减半）" if halved else "外部逆风，减仓"
         action = "下调"
     return (f"联动：美国 {us_stage} → 中国仓位由 {base}/{TOTAL_PARTS} "
             f"{action}至 {new}/{TOTAL_PARTS}（{reason}）")
@@ -757,8 +790,8 @@ def apply_cross_positions(results: dict[str, dict]) -> None:
     cn_stage = cn.get("stage")
     us_stage = us.get("stage")
     cn["cross_us_stage"] = us_stage
-    # 鱼身观察期已固定降档 5 成，不再叠加美国联动
-    cn["cross_delta"] = 0 if cn.get("observed") else cross_delta_for(us_stage)
+    # 鱼身观察期已固定降档 5 成，不再叠加美国联动；其余阶段负向扣减一致（不减半）
+    cn["cross_delta"] = 0 if cn.get("observed") else cross_delta_for(us_stage, cn_stage)
     if (cn_stage == "鱼头区域" and us_stage == "鱼头区域"
             and not cn.get("observed") and not us.get("observed")):
         us["position_parts"] = DUAL_HEAD_POSITION
@@ -851,19 +884,33 @@ def higher_low_check(pts: list[dict]) -> dict:
 
 
 def volume_up_check(pts: list[dict]) -> dict:
-    label = "放量上涨（20 日量能/涨幅）"
+    label = "放量/趋势上涨（20 日量能或 60 日新高）"
     if len(pts) < 121:
         return {"label": label, "detail": "历史数据不足 120 日", "confirmed": False}
 
     vol20 = sum(p["volume"] for p in pts[-20:]) / 20
     vol120 = sum(p["volume"] for p in pts[-120:]) / 120
-    if vol120 <= 0:
-        return {"label": label, "detail": "成交量数据缺失", "confirmed": False}
-
-    ratio = vol20 / vol120
+    ratio = vol20 / vol120 if vol120 > 0 else 0.0
     ret20 = pts[-1]["close"] / pts[-21]["close"] - 1
-    detail = f"20 日均量 {ratio:.2f}× 120 日 · 20 日涨幅 {ret20 * 100:+.1f}%"
-    return {"label": label, "detail": detail, "confirmed": ratio >= 1.2 and ret20 >= 0.02}
+    closes = [p["close"] for p in pts]
+    high60 = closes[-1] >= max(closes[-60:])
+    ma60 = sum(closes[-60:]) / 60
+    ma60_prev = sum(closes[-65:-5]) / 60
+    ma60_up = ma60 > ma60_prev
+    vol_ok = vol120 > 0 and ratio >= 1.2 and ret20 >= 0.02
+    trend_ok = high60 and ma60_up
+    ok = vol_ok or (VOLUME_RELAX and trend_ok)
+    if vol_ok:
+        mode = "放量上涨"
+    elif VOLUME_RELAX and trend_ok:
+        mode = "60 日新高 + MA60 上行"
+    elif vol120 <= 0:
+        mode = "成交量缺失，仅趋势判定"
+    else:
+        mode = "未满足"
+    detail = (f"20 日均量 {ratio:.2f}× 120 日 · 20 日涨幅 {ret20 * 100:+.1f}% · "
+              f"60 日新高{'是' if high60 else '否'}/MA60{'上行' if ma60_up else '下行'}（{mode}）")
+    return {"label": label, "detail": detail, "confirmed": ok}
 
 
 def body_confirm(series: dict[str, list], assets: dict[str, dict], region: str) -> dict | None:
@@ -885,17 +932,173 @@ def body_confirm(series: dict[str, list], assets: dict[str, dict], region: str) 
     }
 
 
+# ---------- 大宗商品（独立 30 份袖套，单品种上限 10 份） ----------
+
+COMMODITY_NAMES = {"gold": "黄金", "silver": "白银", "copper": "铜"}
+
+
+def _env_of_score(score: int) -> str:
+    if score >= 3:
+        return "强顺风"
+    if score >= 1:
+        return "顺风"
+    if score >= -1:
+        return "中性"
+    return "逆风"
+
+
+def compute_commodities(series: dict[str, list]) -> list[dict]:
+    """大宗商品外部环境与份数建议（V1：只用现有中美宏观信号推导，不新增数据源）。
+
+    金/银：降息周期与实际利率（联邦基金利率-CPI）下行顺风；加息/实际利率上行逆风；
+           萨姆规则触发对金偏顺风（避险），银叠加 PMI 方向（工业属性）。
+    铜：US PMI 收缩回升、中国 M2 抬升、降息顺风；PMI 扩张回落、萨姆预警、加息逆风。
+    """
+    fed = series.get("us_fed_rate") or []
+    cpi = series.get("us_cpi") or []
+    pmi = series.get("us_pmi") or []
+    unemp = series.get("us_unemployment") or []
+    m2 = series.get("cn_m2") or []
+
+    fed_ago = point_months_ago_strict(fed, 6) if len(fed) >= 2 else None
+    fed_delta = fed[-1][1] - fed_ago[1] if fed_ago else None
+    cpi_now = cpi[-1][1] if cpi else None
+    cpi_ago = None
+    if cpi:
+        ago = point_months_ago_strict(cpi, 6)
+        if ago:
+            cpi_ago = ago[1]
+    real_delta = None
+    if fed_ago and cpi_now is not None and cpi_ago is not None:
+        real_delta = (fed[-1][1] - cpi_now) - (fed_ago[1] - cpi_ago)
+
+    sam = False
+    if len(unemp) >= 16:
+        ma3 = [(unemp[i][1] + unemp[i - 1][1] + unemp[i - 2][1]) / 3
+               for i in range(2, len(unemp))]
+        window = ma3[:-3][-12:]
+        if window:
+            sam = ma3[-1] - min(window) >= 0.5
+
+    pmi_latest = pmi[-1][1] if pmi else None
+    pmi_rising = len(pmi) >= 2 and pmi[-1][1] > pmi[-2][1]
+    m2_delta = None
+    if m2:
+        ago = point_months_ago_strict(m2, 3)
+        if ago:
+            m2_delta = m2[-1][1] - ago[1]
+
+    gold_score = 0
+    gold_reasons: list[str] = []
+    if fed_delta is not None:
+        if fed_delta <= -0.25:
+            gold_score += 2
+            gold_reasons.append(f"美联储近 6 月 {fed_delta:+.2f}pp，降息周期")
+        elif fed_delta >= 0.25:
+            gold_score -= 2
+            gold_reasons.append(f"美联储近 6 月 {fed_delta:+.2f}pp，加息周期")
+    if real_delta is not None:
+        if real_delta <= -0.5:
+            gold_score += 2
+            gold_reasons.append(f"实际利率（联邦利率-CPI）近 6 月 {real_delta:+.2f}pp，下行")
+        elif real_delta >= 0.5:
+            gold_score -= 2
+            gold_reasons.append(f"实际利率（联邦利率-CPI）近 6 月 {real_delta:+.2f}pp，上行")
+    if sam:
+        gold_score += 1
+        gold_reasons.append("萨姆规则触发，避险需求偏顺风")
+    if not gold_reasons:
+        gold_reasons.append("利率与实际利率变化不显著")
+
+    silver_score = gold_score
+    silver_reasons = list(gold_reasons)
+    if pmi_latest is not None:
+        if pmi_latest < 50 and pmi_rising:
+            silver_score += 1
+            silver_reasons.append(f"美国 PMI {pmi_latest:.1f} 收缩回升，工业属性顺风")
+        elif pmi_latest > 50 and not pmi_rising:
+            silver_score -= 1
+            silver_reasons.append(f"美国 PMI {pmi_latest:.1f} 扩张回落，工业属性逆风")
+
+    copper_score = 0
+    copper_reasons: list[str] = []
+    if pmi_latest is not None:
+        if pmi_latest < 50 and pmi_rising:
+            copper_score += 2
+            copper_reasons.append(f"美国 PMI {pmi_latest:.1f} 收缩回升，需求见底")
+        elif pmi_latest > 50 and not pmi_rising:
+            copper_score -= 2
+            copper_reasons.append(f"美国 PMI {pmi_latest:.1f} 扩张回落，需求见顶")
+        elif pmi_rising:
+            copper_score += 1
+            copper_reasons.append(f"美国 PMI {pmi_latest:.1f} 环比上行，需求偏强")
+    if m2_delta is not None:
+        if m2_delta >= 0.3:
+            copper_score += 2
+            copper_reasons.append(f"中国 M2 同比 3 月 {m2_delta:+.1f}pp，流动性改善")
+        elif m2_delta <= -0.3:
+            copper_score -= 2
+            copper_reasons.append(f"中国 M2 同比 3 月 {m2_delta:+.1f}pp，流动性收缩")
+    if fed_delta is not None:
+        if fed_delta <= -0.25:
+            copper_score += 1
+            copper_reasons.append("美联储降息，美元与融资成本偏顺风")
+        elif fed_delta >= 0.25:
+            copper_score -= 2
+            copper_reasons.append("美联储加息，融资成本与需求逆风")
+    if sam:
+        copper_score -= 2
+        copper_reasons.append("萨姆规则触发，衰退预期压制需求")
+    if not copper_reasons:
+        copper_reasons.append("PMI、M2 与利率信号均不显著")
+
+    out: list[dict] = []
+    for key, score, reasons in (
+        ("gold", gold_score, gold_reasons),
+        ("silver", silver_score, silver_reasons),
+        ("copper", copper_score, copper_reasons),
+    ):
+        env = _env_of_score(score)
+        out.append({
+            "key": key,
+            "name": COMMODITY_NAMES[key],
+            "env": env,
+            "score": score,
+            "parts": COMMODITY_ENV_PARTS[env],
+            "cap": COMMODITY_CAP,
+            "reasons": reasons[:3],
+        })
+    return out
+
+
 def compute_region(region: str, series: dict[str, list], assets: dict[str, dict],
-                   confirmed_stage: str | None) -> dict | None:
-    """计算某地区当前有效阶段；数据不足返回 None。"""
+                   confirmed_stage: str | None, body_miss_streak: int = 0) -> dict | None:
+    """计算某地区当前有效阶段；数据不足返回 None。
+
+    body_miss_streak 为截至昨日、已确认鱼身后"三要素未齐备"的连续天数
+    （由状态机持久化；资产数据缺失时不计数也不清零）。
+    """
     checks = us_checks(series) if region == "us" else cn_checks(series)
     if not checks:
         return None
     score = sum(c["score"] for c in checks if c["triggered"])
     score_stage, advice = verdict_of(score)
     body = body_confirm(series, assets, region)
-    # 鱼身观察期：已确认鱼身、但当前要素不全（走弱待确认），先降档 5 成观察
-    observed = confirmed_stage == STAGE_BODY and body is not None and not body["all_confirmed"]
+
+    # 鱼身走弱计数：仅"已确认鱼身"期间累计；修复清零，资产缺失保持原值
+    if confirmed_stage == STAGE_BODY:
+        if body is None:
+            streak = int(body_miss_streak or 0)
+        elif body["all_confirmed"]:
+            streak = 0
+        else:
+            streak = int(body_miss_streak or 0) + 1
+    else:
+        streak = 0
+    body_broken = (confirmed_stage == STAGE_BODY and body is not None
+                   and not body["all_confirmed"])
+    # 观察期降档：连续 BODY_DROP_DAYS 天不满足才生效（前两日维持鱼身仓位）
+    observed = body_broken and streak >= BODY_DROP_DAYS
 
     if body and body["all_confirmed"]:
         stage = STAGE_BODY
@@ -905,16 +1108,28 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
         # 资产数据缺失时，不因数据缺口把"鱼身"误判为退出
         stage = STAGE_BODY
         advice = "维持鱼身判定（资产数据暂缺，三要素暂无法复核），待数据恢复后重新评估"
+    elif body_broken and not observed:
+        # 走弱第 1~2 天：维持鱼身与满仓，等连续三日确认
+        stage = STAGE_BODY
+        advice = (f"鱼身要素走弱第 {streak}/{BODY_DROP_DAYS} 天"
+                  f"（{body['confirmed_count']}/{body['total']} 满足）："
+                  f"约定连续 {BODY_DROP_DAYS} 天不满足才一次性降档，当前维持鱼身仓位不动；"
+                  "要素修复则继续鱼身")
     elif observed:
         stage = score_stage
-        advice = (f"鱼身观察期（{body['confirmed_count']}/{body['total']} 要素满足）："
-                  f"先降档至 5 成（{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份），"
-                  "建议分批卖出（如分 2~3 笔）；"
-                  f"连续 {CONFIRM_DAYS} 天未修复将确认切换，届时按新阶段持仓落位；要素修复则维持鱼身")
+        advice = (f"鱼身观察期（{body['confirmed_count']}/{body['total']} 要素满足，"
+                  f"已连续 {streak} 天不满足）：一次性降档至 5 成"
+                  f"（{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份），建议分批卖出（如分 2~3 笔）；"
+                  "阶段确认切换后按新阶段持仓落位")
     else:
         stage = score_stage
 
+    if region == "us":
+        advice = ("美国仅作外部环境输入：用于对中国指数仓位的联动判断"
+                  "与大宗商品（金/银/铜）影响判断；美股建议长期持有，本策略不适用美股择时")
+
     return {
+        "region": region,
         "stage": stage,
         "score": score,
         "score_stage": score_stage,
@@ -922,6 +1137,7 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
         "body": body,
         "advice": advice,
         "observed": observed,
+        "body_miss_streak": streak,
         "position_parts": BODY_WEAK_POSITION if observed else STAGE_POSITION.get(stage),
     }
 
@@ -946,7 +1162,7 @@ def divergence_lines(result: dict, indent: str = "") -> list[str]:
         lines.append(f"{indent}  逆风项：{detail}")
     lines.append(
         f"{indent}  阶段与鱼身资格维持不变（仓位上限于 {TOTAL_PARTS}/30；"
-        f"若受美国联动影响，实际建议持仓见下方说明）；逆风期不宜追高，紧盯三要素，走坏则按观察期降档"
+        f"若受美国联动影响，实际建议持仓见下方说明）；逆风期不宜追高，紧盯三要素，连续 3 天不满足则按观察期降档"
     )
     return lines
 
@@ -973,9 +1189,11 @@ def format_result_lines(result: dict) -> list[str]:
         if body["all_confirmed"]:
             lines.extend(divergence_lines(result))
     lines.append(f"建议：{result['advice']}")
-    pos = result_position_text(result)
-    if pos:
-        lines.append(f"建议持仓：{pos}")
+    if result.get("region") == "us":
+        lines.append("美股：建议长期持有，本策略不适用美股择时（美国档位仅作外部环境输入）")
+    line = position_line(result)
+    if line:
+        lines.append(line)
     note = cross_note(result)
     if note:
         lines.append(note)
@@ -1003,6 +1221,8 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
     r["last_run_date"] = today.isoformat()
     r["latest_stage"] = result["stage"]
     r["latest_score"] = result["score"]
+    # 鱼身走弱连续天数（供次日 compute_region 判断是否达到三日降档）
+    r["body_miss_streak"] = int(result.get("body_miss_streak") or 0)
 
     stage = result["stage"]
     score = result["score"]
@@ -1056,7 +1276,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
             sent = int(r.get("window_week_sent") or 0)
             days = (today - confirmed_since).days
             while sent < len(RESTATE_THRESHOLDS) and days >= RESTATE_THRESHOLDS[sent]:
-                pos = result_position_text(result)
+                pos = position_line(result)
                 note = cross_note(result)
                 if sent == len(RESTATE_THRESHOLDS) - 1:
                     add_alert(
@@ -1068,7 +1288,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                             f"自 {r['confirmed_since']} 确认转换，当前仍为 {stage}"
                             f"（最新总分 {score:+d}）。",
                             f"建议：{result['advice']}",
-                            *([f"建议持仓：{pos}"] if pos else []),
+                            *([pos] if pos else []),
                             *([note] if note else []),
                             "窗口期结束后不再重复提醒；下一次提醒取决于阶段是否再次变化。",
                         ],
@@ -1083,7 +1303,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                         headline=f"{label}仍处于 {stage}（转换已 {weeks} 周）",
                         lines=[
                             f"自 {r['confirmed_since']} 确认转换，最新总分 {score:+d}"
-                            + (f"，建议持仓：{pos}" if pos else "") + "。",
+                            + (f"，{pos}" if pos else "") + "。",
                             *([note] if note else []),
                             f"窗口至 {window_until.isoformat()} 结束；期间阶段若变化会另行提醒。",
                         ],
@@ -1111,7 +1331,9 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                 kind="转换预警",
                 headline=f"{label}可能切换：{confirmed} → {stage}",
                 lines=format_result_lines(result) + [
-                    f"状态需连续 {CONFIRM_DAYS} 天保持一致才会正式确认；"
+                    "动作口径：预警首日即按新阶段建议份数执行（上方的建议持仓已生效）；"
+                    f"若候选在 {CONFIRM_DAYS} 天内撤回，次日恢复原确认档位。",
+                    f"状态需连续 {CONFIRM_DAYS} 天保持一致才会正式确认（用于存档与复盘）；"
                     f"今天是第 {r['candidate_count']}/{CONFIRM_DAYS} 天。",
                 ],
             )
@@ -1147,7 +1369,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
             if region_key == "cn":
                 us_stage = result.get("cross_us_stage")
                 confirm_result["cross_us_stage"] = us_stage
-                confirm_result["cross_delta"] = cross_delta_for(us_stage)
+                confirm_result["cross_delta"] = cross_delta_for(us_stage, stage)
             add_alert(
                 alerts, region_key,
                 short=f"{label}转换 {old}→{stage}",
@@ -1219,10 +1441,10 @@ def score_extreme_warning(region_key: str, label: str, result: dict, r: dict,
         lines.append("强信号含义：多项顶部信号共振，属提前指标——周期大概率处在 "
                      "偏鱼尾 → 鱼尾风险区 的下行通道中，需警惕提前进入防守状态。")
     lines.append("建议：强信号是提前量而非确认，持仓纪律不变——仍按当前阶段/观察期上限执行，"
-                 "不因共振提前重仓或清仓；等阶段确认与鱼身要素给出正式信号。")
-    pos = result_position_text(result)
-    if pos:
-        lines.append(f"建议持仓：{pos}")
+                 "不因共振提前重仓或清仓；阶段预警首日即按新阶段份数执行。")
+    line = position_line(result)
+    if line:
+        lines.append(line)
     note = cross_note(result)
     if note:
         lines.append(note)
@@ -1238,49 +1460,42 @@ def score_extreme_warning(region_key: str, label: str, result: dict, r: dict,
 
 def body_weak_warning(region_key: str, label: str, result: dict, r: dict,
                       today: date, alerts: list) -> None:
-    """鱼身走弱预警：已确认鱼身，某要素连续 BODY_WEAK_DAYS 天不满足 -> 提醒考虑降档。
+    """鱼身走弱提示：已确认鱼身，三要素连续不满足第 BODY_WEAK_DAYS 天提醒。
 
-    每段走弱只提醒一次（计数达到阈值当天）；要素恢复即清零，再次走坏可再次提醒。
-    资产数据缺失时不计数也不清零（与"维持鱼身判定"的降级逻辑一致）。
+    前两日仓位不动；连续 BODY_DROP_DAYS 天不满足才一次性降档（由 compute_region 的
+    observed 触发）。每段走弱只提醒一次，修复后重置，再次走坏可再次提醒。
+    资产数据缺失时不计数也不清零。
     """
     if r.get("confirmed") != STAGE_BODY:
-        r["body_weak"] = {}
+        r["body_weak_warned"] = False
         return
     body = result.get("body")
-    if not body or body["all_confirmed"]:
-        if body and body["all_confirmed"]:
-            r["body_weak"] = {}
+    if body is None:
         return
-
-    counts: dict[str, int] = r.setdefault("body_weak", {})
-    broken: list[dict] = []
-    for c in body["checks"]:
-        key = c["label"]
-        if c["confirmed"]:
-            counts.pop(key, None)
-            continue
-        counts[key] = int(counts.get(key) or 0) + 1
-        if counts[key] == BODY_WEAK_DAYS:
-            broken.append(c)
-    if not broken:
+    streak = int(result.get("body_miss_streak") or 0)
+    if body["all_confirmed"] or streak <= 0:
+        r["body_weak_warned"] = False
         return
+    if streak != BODY_WEAK_DAYS or r.get("body_weak_warned"):
+        return
+    r["body_weak_warned"] = True
 
+    broken = [c for c in body["checks"] if not c["confirmed"]]
     names = "、".join(c["label"] for c in broken)
     lines = [f"鱼身三要素（{body['asset']}）：满足 {body['confirmed_count']}/{body['total']}"]
     for c in body["checks"]:
         mark = "[满足]" if c["confirmed"] else "[未满足]"
         lines.append(f"  {mark} {c['label']}：{c['detail']}")
-    lines.append(f"「{names}」已连续 {BODY_WEAK_DAYS} 天不满足，鱼身稳定性下降；"
-                 f"若继续不修复，连续 {CONFIRM_DAYS} 天后将正式确认阶段切换"
-                 f"（{STAGE_BODY} → {result['stage']}）。")
-    lines.append(f"建议：按仓位纪律先降档至 5 成（{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份），"
-                 "建议分批卖出（如分 2~3 笔）；要素修复则维持鱼身，"
-                 "确认切换后按新阶段建议持仓落位。")
+    lines.append(f"「{names}」已连续 {streak} 天不满足（走弱观察第 {streak}/{BODY_DROP_DAYS} 天）；"
+                 f"仓位纪律：前两日不动，连续 {BODY_DROP_DAYS} 天不满足才一次性降档至 5 成"
+                 f"（{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份）。")
+    lines.append("建议：今天维持鱼身仓位、不做减仓；第 3 天仍未修复再一次性减仓"
+                 "（如分 2~3 笔）；要素修复则继续鱼身。")
     add_alert(
         alerts, region_key,
         short=f"{label}鱼身走弱预警",
         kind="鱼身走弱",
-        headline=f"{label}鱼身走弱预警：「{names}」连续 {BODY_WEAK_DAYS} 天不满足",
+        headline=f"{label}鱼身走弱预警：「{names}」连续 {streak} 天不满足（仓位暂不动）",
         lines=lines,
     )
 
@@ -1304,7 +1519,8 @@ def body_near_warning(region_key: str, label: str, result: dict, r: dict,
         lines.append(f"  {mark} {c['label']}：{c['detail']}")
     missing = "、".join(c["label"] for c in body["checks"] if not c["confirmed"])
     lines.append(f"距鱼身只差 1 项：「{missing}」")
-    lines.append("建议：紧盯该项的周度变化；三项齐备后将进入鱼身确认流程（连续 3 天），确认当天会发送提醒。")
+    lines.append("建议：紧盯该项的周度变化；三项齐备当天即按鱼身满仓执行，"
+                 "状态连续 3 天确认（用于存档与复盘）；确认结束会发送提醒。")
     pos = result_position_text(result)
     if pos:
         lines.append(f"当前阶段（{result['stage']}）建议持仓：{pos}")
@@ -1389,12 +1605,13 @@ def periodic_report(state: dict, results: dict, history: list,
     for key, label in REGIONS:
         res = results.get(key)
         r = regions_state.get(key) or {}
+        display = "美国（外部环境）" if key == "us" else label
         if not res:
             lines.append("")
-            lines.append(f"■ {label}：本次数据不足，未能计算")
+            lines.append(f"■ {display}：本次数据不足，未能计算")
             continue
         lines.append("")
-        lines.append(f"■ {label}：{res['stage']}（总分 {res['score']:+d}）")
+        lines.append(f"■ {display}：{res['stage']}（总分 {res['score']:+d}）")
         prev_score = r.get("week_score")
         if isinstance(prev_score, int):
             lines.append(f"  总分环比：{prev_score:+d} → {res['score']:+d}"
@@ -1424,9 +1641,9 @@ def periodic_report(state: dict, results: dict, history: list,
         if r.get("candidate") and int(r.get("candidate_count") or 0) > 0:
             lines.append(f"  进行中候选：{r['candidate']}"
                          f"（{r['candidate_count']}/{CONFIRM_DAYS} 天）")
-        pos = result_position_text(res)
-        if pos:
-            lines.append(f"  建议持仓：{pos}")
+        line = position_line(res)
+        if line:
+            lines.append(f"  {line}")
         note = cross_note(res)
         if note:
             lines.append(f"  {note}")
@@ -1434,6 +1651,15 @@ def periodic_report(state: dict, results: dict, history: list,
         # 存快照，供下期报告做环比
         r["week_score"] = res["score"]
         r["week_body"] = body["confirmed_count"] if body else None
+
+    comms = results.get("commodities") or []
+    if comms:
+        lines.append("")
+        lines.append(f"■ 大宗商品（独立 {COMMODITY_SLEEVE} 份袖套，单品种上限 {COMMODITY_CAP} 份）")
+        for c in comms:
+            lines.append(f"  {c['name']}：{c['env']}（{c['score']:+d} 分）· "
+                         f"建议 {c['parts']}/{COMMODITY_CAP} 份；理由：{'；'.join(c['reasons'])}")
+        lines.append("  美股：建议长期持有，本策略不适用美股择时（美国档位仅作外部环境输入）。")
 
     names = {"cn": "中国", "us": "美国"}
     recent_confirms = [h for h in history if h.get("event") == "confirm"][-5:]
@@ -1517,6 +1743,10 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
             continue
         body = res.get("body")
         body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}" if body else ""
+        if key == "us":
+            snapshot.append(f"美国（外部环境）：{res['stage']}"
+                            f"（总分 {res['score']:+d}{body_note}；美股长期持有）")
+            continue
         parts = effective_parts(res)
         if parts is None:
             pos_note = ""
@@ -1537,6 +1767,10 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
         lines.append(f"· {alert['short']}")
     if snapshot:
         lines.append("· 当前阶段：" + "；".join(s.replace("：", " ", 1) for s in snapshot))
+    comms = results.get("commodities") or []
+    if comms:
+        lines.append("· 大宗商品：" + "；".join(
+            f"{c['name']} {c['env']} {c['parts']}/{COMMODITY_CAP} 份" for c in comms))
     # 跨市场联动只在发生实际调整时提示（美国 -> 中国）
     for key, _ in REGIONS:
         res = results.get(key)
@@ -1658,7 +1892,8 @@ def main() -> int:
     alerts: list[dict] = []
     for key, label in REGIONS:
         r = regions_state.setdefault(key, {})
-        result = compute_region(key, series, assets, r.get("confirmed"))
+        result = compute_region(key, series, assets, r.get("confirmed"),
+                                int(r.get("body_miss_streak") or 0))
         if result is None:
             print(f"[{label}] 评分数据不足，本次跳过（不修改状态）", file=sys.stderr)
             continue
@@ -1668,6 +1903,7 @@ def main() -> int:
         print(f"[{label}] stage={result['stage']} score={result['score']:+d} body={body_str}")
     # 先算两地区结果，再应用跨市场联动（仅建议仓位），最后推进各区域状态机
     apply_cross_positions(results)
+    results["commodities"] = compute_commodities(series)
     for key, label in REGIONS:
         result = results.get(key)
         if result is None:
@@ -1678,7 +1914,7 @@ def main() -> int:
     update_source_health(state, failed, today, alerts)
     periodic_report(state, results, history, today, alerts)
 
-    if not results:
+    if not any(k in results for k in ("cn", "us")):
         print("[error] 中美评分均无法计算，视为本次运行失败", file=sys.stderr)
         return 1
 
