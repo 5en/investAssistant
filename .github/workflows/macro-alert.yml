@@ -61,10 +61,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add backend/state.json backend/history.json
+          git add backend/state.json backend/history.json backend/live_track.json
           if git diff --cached --quiet; then
             echo "状态无变化，跳过提交"
           else
             git commit -m "chore(backend): macro alert state $(date -u +%F)"
             git push
+            # jsDelivr 对 @master 分支文件有缓存（最长约 12 小时），推送后主动清缓存，让 App 立刻能拉到新快照
+            curl -fsS -m 20 "https://purge.jsdelivr.net/gh/5en/investAssistant@master/backend/live_track.json" || true
           fi

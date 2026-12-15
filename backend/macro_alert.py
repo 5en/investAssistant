@@ -49,6 +49,7 @@ except Exception:  # 极少数环境缺少 tzdata
 BASE_DIR = Path(__file__).resolve().parent
 STATE_PATH = BASE_DIR / "state.json"
 HISTORY_PATH = BASE_DIR / "history.json"
+LIVE_TRACK_PATH = BASE_DIR / "live_track.json"  # 实盘跟踪逐日快照（App 历史统计页展示）
 
 DATACENTER = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
@@ -1845,6 +1846,40 @@ def save_json(path: Path, data) -> None:
         f.write("\n")
 
 
+def update_live_track(results: dict, assets: dict, today: date) -> None:
+    """实盘跟踪快照（供 App「历史统计」实盘跟踪区展示，独立于回测）。
+
+    每个运行日写一条：date=决策日、parts=当日建议份数（含联动与观察期降档）、
+    stage=当日阶段、close=决策时可用的沪深300最新收盘（即上一交易日收盘）。
+    App 端按相邻快照计算：区间指数涨跌 = close[i]/close[i-1] − 1，
+    区间策略收益 = 前一条快照的 parts/30 × 区间指数涨跌（不含利息/股息/成本）。
+    同日重跑覆盖当日记录（幂等）。
+    """
+    cn = results.get("cn") or {}
+    parts = effective_parts(cn)
+    points = ((assets.get("cn") or {}).get("points")) or []
+    close = points[-1].get("close") if points else None
+    if parts is None or not cn.get("stage") or close is None:
+        print("[live] 中国结果或沪深300收盘缺失，跳过实盘快照", file=sys.stderr)
+        return
+    data = load_json(LIVE_TRACK_PATH, {"updatedAt": None, "records": []})
+    records = [r for r in (data.get("records") or []) if r.get("date") != today.isoformat()]
+    records.append({
+        "date": today.isoformat(),
+        "parts": int(parts),
+        "stage": cn.get("stage"),
+        "close": round(float(close), 2),
+        "score": cn.get("score"),
+        "observed": bool(cn.get("observed")),
+    })
+    records.sort(key=lambda r: r.get("date") or "")
+    save_json(LIVE_TRACK_PATH, {
+        "updatedAt": datetime.now(TZ).isoformat(timespec="seconds"),
+        "records": records,
+    })
+    print(f"[live] 实盘快照 {today.isoformat()}：{cn.get('stage')} {parts}/30 份，收盘基准 {close}")
+
+
 def run_test_email() -> int:
     now = datetime.now(TZ).strftime("%Y-%m-%d %H:%M")
     subject = "[投资助手] 邮件通道测试"
@@ -1944,6 +1979,7 @@ def main() -> int:
         print("[run] 状态无变化（今日已处理过），跳过写入")
         return 0
 
+    update_live_track(results, assets, today)
     save_json(STATE_PATH, state)
     save_json(HISTORY_PATH, history)
     print("[run] 状态已写入")
