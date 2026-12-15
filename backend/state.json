@@ -2,7 +2,7 @@
   "version": 1,
   "regions": {
     "cn": {
-      "last_run_date": "2026-12-14",
+      "last_run_date": "2026-12-15",
       "latest_stage": "鱼头区域",
       "latest_score": 2,
       "confirmed": "鱼头区域",
@@ -16,10 +16,12 @@
       "window_week_sent": 0,
       "body_weak": {},
       "score_extreme_sign": null,
-      "score_extreme_since": null
+      "score_extreme_since": null,
+      "body_miss_streak": 0,
+      "body_weak_warned": false
     },
     "us": {
-      "last_run_date": "2026-12-14",
+      "last_run_date": "2026-12-15",
       "latest_stage": "鱼尾风险区",
       "latest_score": -4,
       "confirmed": "鱼尾风险区",
@@ -32,12 +34,14 @@
       "window_until": null,
       "window_week_sent": 0,
       "body_weak": {},
-      "score_extreme_sign": -1
+      "score_extreme_sign": -1,
+      "body_miss_streak": 0,
+      "body_weak_warned": false
     }
   },
-  "updated_at": "2026-12-14T11:59:07+08:00",
+  "updated_at": "2026-12-15T18:19:44+08:00",
   "source_health": {
-    "last_date": "2026-12-14",
+    "last_date": "2026-12-15",
     "streak": 0,
     "failed": [],
     "last_alert_date": null
