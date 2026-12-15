@@ -2,7 +2,7 @@
   "version": 1,
   "regions": {
     "cn": {
-      "last_run_date": "2026-12-15",
+      "last_run_date": "2026-12-16",
       "latest_stage": "鱼头区域",
       "latest_score": 2,
       "confirmed": "鱼头区域",
@@ -21,7 +21,7 @@
       "body_weak_warned": false
     },
     "us": {
-      "last_run_date": "2026-12-15",
+      "last_run_date": "2026-12-16",
       "latest_stage": "鱼尾风险区",
       "latest_score": -4,
       "confirmed": "鱼尾风险区",
@@ -39,9 +39,9 @@
       "body_weak_warned": false
     }
   },
-  "updated_at": "2026-12-15T18:19:44+08:00",
+  "updated_at": "2026-12-16T01:02:34+08:00",
   "source_health": {
-    "last_date": "2026-12-15",
+    "last_date": "2026-12-16",
     "streak": 0,
     "failed": [],
     "last_alert_date": null
