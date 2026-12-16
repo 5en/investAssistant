@@ -15,7 +15,8 @@ investAssistant 宏观周期转换提醒后端。
    确认后 4 周窗口内第 2 周复述一次、到期确认窗口结束；
 4. 有值得通知的事件时通过 SMTP 发送邮件（QQ 邮箱授权码）。
 5. 危机观察：沪深300 单日 ≤ -4% 或 3 日累计 ≤ -7% 时发【危机观察】邮件，
-   只列读数与《危机应急手册》要点，不改评分 / 阶段 / 建议份数（2026-12-16 方案 A）。
+   只列读数与《危机应急手册》要点，不改评分 / 阶段 / 建议份数（2026-12-16 方案 A）；
+   邮件附带自动获取的跌停家数（观察期内追踪本轮峰值）与两融余额日变动，取不到则降级提示手动确认。
 
 运行模式：
   python backend/macro_alert.py              # 生产：抓取 -> 计算 -> 发信 -> 写状态
@@ -55,6 +56,7 @@ HISTORY_PATH = BASE_DIR / "history.json"
 LIVE_TRACK_PATH = BASE_DIR / "live_track.json"  # 实盘跟踪逐日快照（App 历史统计页展示）
 
 DATACENTER = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+EM_DTPOOL = "https://push2ex.eastmoney.com/getTopicDTPool"
 TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 TENCENT_US_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get"
 SINA_KLINE = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
@@ -1666,6 +1668,87 @@ def periodic_report(state: dict, results: dict, history: list,
     )
 
 
+def fetch_limit_down_count(data_date: date) -> int | None:
+    """东财跌停池：返回 data_date 当日 A 股跌停家数（data.tc），失败返回 None。
+
+    注意：该接口仅支持近期交易日（约最近 1 个月），更早日期会返回 0，
+    不能用于长历史回测；实盘/观察期使用最近交易日日期可正常取到。
+    """
+    qs = ("?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0"
+          f"&pagesize=500&sort=fund:asc&date={data_date.strftime('%Y%m%d')}")
+    raw = http_get(EM_DTPOOL + qs)
+    if not raw:
+        return None
+    try:
+        data = (json.loads(raw) or {}).get("data") or {}
+        tc = data.get("tc")
+        if tc is None:
+            return None
+        return int(tc)
+    except (TypeError, ValueError):
+        return None
+
+
+def fetch_margin_change(ref_date: date) -> dict | None:
+    """东财两融余额（RPTA_RZRQ_LSHJ）：取 <= ref_date 的最新一日及前一日。
+
+    返回 {date, total(两融余额, 亿), delta(两融余额较前一日, 亿), rzjme(融资净买入, 亿)}；
+    数据不足或接口失败返回 None。交易所两融数据通常收盘后晚间发布，可能滞后一个交易日。
+    """
+    qs = ("?reportName=RPTA_RZRQ_LSHJ&columns=DIM_DATE,RZYE,RQYE,RZJME"
+          "&pageNumber=1&pageSize=10&sortColumns=DIM_DATE&sortTypes=-1&source=WEB&client=WEB")
+    raw = http_get(DATACENTER + qs)
+    if not raw:
+        return None
+    try:
+        rows = ((json.loads(raw) or {}).get("result") or {}).get("data") or []
+    except (TypeError, ValueError):
+        return None
+    parsed = []
+    for row in rows:
+        try:
+            d = date.fromisoformat(str(row.get("DIM_DATE") or "")[:10])
+            rzye = float(row.get("RZYE") or 0)
+            rqye = float(row.get("RQYE") or 0)
+            rzjme = float(row.get("RZJME")) if row.get("RZJME") is not None else None
+        except (TypeError, ValueError):
+            continue
+        parsed.append((d, rzye + rqye, rzjme))
+    parsed = [p for p in parsed if p[0] <= ref_date]
+    if not parsed:
+        return None
+    latest = parsed[0]
+    delta = (latest[1] - parsed[1][1]) / 1e8 if len(parsed) >= 2 else None
+    return {
+        "date": latest[0].isoformat(),
+        "total": latest[1] / 1e8,
+        "delta": delta,
+        "rzjme": (latest[2] / 1e8) if latest[2] is not None else None,
+    }
+
+
+def clear_crisis_limit_down(cw: dict) -> None:
+    cw["limit_down_latest"] = None
+    cw["limit_down_latest_date"] = None
+    cw["limit_down_peak"] = None
+    cw["limit_down_peak_date"] = None
+
+
+def update_crisis_limit_down(cw: dict, data_date: date) -> None:
+    """观察期内记录每日跌停家数并维护本轮峰值（取不到时至多不更新）。"""
+    count = fetch_limit_down_count(data_date)
+    if count is None:
+        print(f"[crisis] 跌停家数获取失败（{data_date.isoformat()}）")
+        return
+    ds = data_date.isoformat()
+    cw["limit_down_latest"] = count
+    cw["limit_down_latest_date"] = ds
+    prev_peak = cw.get("limit_down_peak")
+    if prev_peak is None or count > int(prev_peak):
+        cw["limit_down_peak"] = count
+        cw["limit_down_peak_date"] = ds
+
+
 def crisis_metrics(assets: dict) -> dict | None:
     """沪深300 危机读数：最新收盘、单日 / 3 日累计涨跌、成交量 vs 前 20 日均量。
 
@@ -1707,6 +1790,8 @@ def crisis_watch(state: dict, results: dict, assets: dict, alerts: list) -> None
     用沪深300 最新日线判断：单日涨跌 ≤ CRISIS_DAY_DROP 或 3 个交易日累计涨跌
     ≤ CRISIS_3D_DROP 时，发一封【危机观察】邮件，列出实际读数、当前系统建议与
     《危机应急手册》要点；不改评分 / 阶段 / 建议份数，也不写 history。
+    邮件附带自动获取的读数：跌停家数（观察期内每日记录并追踪本轮峰值）与
+    两融余额日变动（取 <= 数据日的最新披露）；抓取失败时降级为提示手动确认。
 
     幂等与节奏：同一根日线只评估一次（last_checked_date，覆盖周末 / 双定时重跑）；
     观察期内再次触发距上次提醒不足 CRISIS_REMIND_DAYS 天不发信；
@@ -1724,20 +1809,27 @@ def crisis_watch(state: dict, results: dict, assets: dict, alerts: list) -> None
     cw["last_checked_date"] = data_date.isoformat()
 
     r1, r3 = metrics["r1"], metrics["r3"]
-    if r1 > CRISIS_DAY_DROP and r3 > CRISIS_3D_DROP:
+    triggered = r1 <= CRISIS_DAY_DROP or r3 <= CRISIS_3D_DROP
+    if not triggered:
         if cw.get("active") and cw.get("last_trigger_date"):
             days = (data_date - date.fromisoformat(cw["last_trigger_date"])).days
             if days >= CRISIS_RESET_DAYS:
                 cw["active"] = False
                 cw["since"] = None
+                clear_crisis_limit_down(cw)
                 print(f"[crisis] 距最近一次触发已 {days} 天无新触发，观察期结束")
+            else:
+                # 观察期内每日记录跌停家数并更新本轮峰值
+                update_crisis_limit_down(cw, data_date)
         return
 
-    was_active = bool(cw.get("active"))
+    was_active = bool(cw.get("active")) and bool(cw.get("since"))
+    if not was_active:
+        clear_crisis_limit_down(cw)
+        cw["since"] = data_date.isoformat()
     cw["active"] = True
     cw["last_trigger_date"] = data_date.isoformat()
-    if not cw.get("since"):
-        cw["since"] = data_date.isoformat()
+    update_crisis_limit_down(cw, data_date)
 
     last_alert = cw.get("last_alert_date")
     if last_alert and (data_date - date.fromisoformat(last_alert)).days < CRISIS_REMIND_DAYS:
@@ -1763,11 +1855,34 @@ def crisis_watch(state: dict, results: dict, assets: dict, alerts: list) -> None
     round_txt = (f"本轮观察期自 {cw['since']} 开始，本次是再次触发复提醒"
                  if was_active else f"本轮观察期自 {cw['since']} 开始，本次为首日提醒")
 
+    ld_latest = cw.get("limit_down_latest")
+    if ld_latest is not None:
+        peak = cw.get("limit_down_peak")
+        peak_txt = (f"，本轮峰值 {peak} 家（{cw.get('limit_down_peak_date')}）"
+                    if peak is not None else "")
+        limit_line = (f"跌停家数：{ld_latest} 家（{cw.get('limit_down_latest_date') or data_date.isoformat()}）"
+                      f"{peak_txt}")
+    else:
+        limit_line = "跌停家数：获取失败，请手动确认"
+    margin = fetch_margin_change(data_date)
+    if margin:
+        delta = margin.get("delta")
+        delta_txt = f"较前一交易日 {delta:+.1f} 亿" if delta is not None else "较前一交易日变动暂缺"
+        rz = margin.get("rzjme")
+        rz_txt = f"，融资净买入 {rz:+.1f} 亿" if rz is not None else ""
+        margin_line = f"两融余额：{margin['total']:.1f} 亿，{delta_txt}{rz_txt}（{margin['date']}）"
+    else:
+        margin_line = "两融余额日变动：获取失败，请手动确认（App 宏观页有「融资余额」数据卡）"
+
     lines = [
         f"触发读数（沪深300，{data_date.isoformat()} 收盘）：收盘 {metrics['close']:.2f}，"
         f"{trigger_txt}；{vol_txt}。",
         f"只提醒、不改仓：系统评分、阶段与建议份数均未变化，当前仍为{stage}{score_txt}，"
         f"建议 {pos_txt}（联动规则照旧执行）。",
+        "",
+        "危机相关读数（自动获取）：",
+        f"· {limit_line}",
+        f"· {margin_line}",
         "",
         "《危机应急手册》四步（详见 docs/macro-methodology.md）：",
         "第 0 步 判类型（三问）：",
@@ -1788,8 +1903,7 @@ def crisis_watch(state: dict, results: dict, assets: dict, alerts: list) -> None
         "  · 大盘 5 个交易日不创新低；",
         "  · 系统阶段回到鱼头区域以上，或重新确认鱼身。回补节奏：每次约 1/3，分三次。",
         "",
-        "需要手动确认的读数（后端取不到）：跌停家数、两融余额日变动"
-        "（App 宏观页有「融资余额」数据卡）、汇金 / 监管表态等政策动作。",
+        "仍需手动确认的读数（后端取不到）：汇金 / 监管表态等政策动作。",
         f"建议：先按第 0 步判断类型，再对照第 1 步看当前 {pos_txt} 对应的档位；"
         "系统本身不改仓，要不要动、动多少由你决定。",
         f"观察期：{round_txt}；期间再次触发每 {CRISIS_REMIND_DAYS} 天最多复提醒一次，"
