@@ -38,14 +38,14 @@ private data class MainTab(val label: String, val icon: ImageVector)
 
 private val mainTabs = listOf(
     MainTab("备忘", Icons.Filled.Edit),
-    MainTab("投资", Icons.AutoMirrored.Filled.List),
+    MainTab("统计", Icons.AutoMirrored.Filled.List),
     MainTab("宏观", Icons.Filled.DateRange),
     MainTab("设置", Icons.Filled.Settings),
 )
 
 /**
  * 应用根界面：底部四个功能 Tab
- * 0 = 备忘（默认），1 = 投资（历史统计 · 系统可靠性），2 = 宏观周期，3 = 设置
+ * 0 = 备忘（默认），1 = 统计（历史统计 · 系统可靠性），2 = 宏观周期，3 = 设置
  * 原「投资」记录功能已移至设置页入口（InvestmentActivity 次级页）。
  *
  * @param openReviewRequest 通知点击等外部入口请求打开复习流程

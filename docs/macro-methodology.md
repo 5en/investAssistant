@@ -301,7 +301,7 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 
 ### 2.9 历史统计页（严格回测 + 实盘跟踪）
 
-入口：主界面底部「投资」Tab 直接展示 `ui/macro/MacroHistoryScreen.kt`（原「投资记录」功能移至「设置」页「投资记录」入口 → 独立竖屏 `ui/activity/InvestmentActivity.kt` 次级页）。只做沪深300 / A 股袖套。
+入口：主界面底部「统计」Tab 直接展示 `ui/macro/MacroHistoryScreen.kt`（原「投资记录」功能移至「设置」页「投资记录」入口 → 独立竖屏 `ui/activity/InvestmentActivity.kt` 次级页）。只做沪深300 / A 股袖套。
 
 **2.9.1 回测口径（`backend/export_reliability.py` → `app/src/main/assets/macro_history.json`）**
 
@@ -357,8 +357,8 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 | `ui/macro/MacroInfo.kt` | 页面内指标 / 信号说明文案 |
 | `ui/macro/MacroHistoryModels.kt` | 历史统计 / 实盘跟踪 JSON 数据模型 |
 | `ui/macro/MacroHistoryRepository.kt` | 读取回测资产、拉取并计算实盘跟踪（含本地缓存） |
-| `ui/macro/MacroHistoryScreen.kt` | 历史统计页 UI（总览、曲线、分窗口 / 逐年、可靠性、调仓明细、实盘区），嵌在主界面「投资」Tab |
-| `ui/MainScreen.kt` | 底部四 Tab 根界面；「投资」Tab = 历史统计页 |
+| `ui/macro/MacroHistoryScreen.kt` | 历史统计页 UI（总览、曲线、分窗口 / 逐年、可靠性、调仓明细、实盘区），嵌在主界面「统计」Tab |
+| `ui/MainScreen.kt` | 底部四 Tab 根界面；「统计」Tab = 历史统计页 |
 | `ui/activity/InvestmentActivity.kt` | 原投资记录功能次级页入口（竖屏），从设置页「投资记录」进入 |
 | `app/src/main/assets/macro_history.json` | 严格回测导出数据（由 `backend/export_reliability.py` 生成） |
 | `backend/macro_alert.py` | 后端每日提醒（与 App 规则同步），并写 `backend/live_track.json` 实盘快照；危机观察提醒（只提醒不改仓，见 2.10） |
@@ -386,3 +386,4 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 | 2026-12-16 | 新增一、6《危机应急手册》与后端【危机观察】邮件（2.10，方案 A：只提醒、不改仓）：沪深300 单日 ≤ −4% 或 3 日累计 ≤ −7% 触发，同根日线只评估一次、7 天冷却复提醒、10 天无新触发自动结束；不改评分 / 阶段 / 建议份数，不进回测。 |
 | 2026-12-16 | 采纳 V4-B「鱼身持有迟滞」（依据 `docs/rule-variants-v4-hold.md` 的 B 方案）：进入鱼身后，三要素 3/3 或（总分 ≥ +2 且三要素 ≥ 2/3）继续持有鱼身，否则当日退出按分数回落；停用观察期 15/30 / 连续 3 日降档 / 鱼身走弱预警。同步 App `MacroScore.kt` / `MacroBodyHoldStore.kt` / `MacroScreen.kt`、后端 `macro_alert.py`（`body_holding` 状态、live_track `holding` 字段）、`backtest_sim.py`、`export_reliability.py` 并重新生成 `macro_history.json`。联动调整与仓位提升未采纳。 |
 | 2026-12-16 | 页面入口调整：「历史统计 · 系统可靠性」移入主界面「投资」Tab 直接展示（移除宏观页底部入口与独立 `MacroHistoryActivity`）；原「投资」记录功能（记录投资 / 历史记录 / 统计分析）移至设置页「投资记录」入口，点击进入竖屏次级页 `InvestmentActivity`。 |
+| 2026-12-16 | 主界面第二个 Tab 名称由「投资」改为「统计」（内容仍为历史统计 · 系统可靠性）。 |
