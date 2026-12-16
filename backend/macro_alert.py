@@ -10,7 +10,8 @@ investAssistant 宏观周期转换提醒后端。
    - 鱼身三要素确认：参见 app/.../macro/MacroBodyConfirm.kt
    两份实现必须保持同步，修改规则时请同时更新 Kotlin 与 Python。
 3. 状态机：候选阶段连续 3 天一致才确认切换（防抖动，用于存档/复盘），
-   建议份数按预警首日执行；鱼身走弱连续 3 天才一次性降档（前两日不动仓）。
+   建议份数按预警首日执行；鱼身采用持有迟滞（2026-12-16 决策，V4-B）：
+   三要素齐备进入鱼身，之后只要总分 ≥ +2 且三要素 ≥ 2/3 就继续持有，否则当日退出。
    确认后 4 周窗口内第 2 周复述一次、到期确认窗口结束；
 4. 有值得通知的事件时通过 SMTP 发送邮件（QQ 邮箱授权码）。
 5. 危机观察：沪深300 单日 ≤ -4% 或 3 日累计 ≤ -7% 时发【危机观察】邮件，
@@ -67,8 +68,11 @@ DAY_MS = 24 * 60 * 60 * 1000
 
 REGIONS = (("cn", "中国"), ("us", "美国"))
 CONFIRM_DAYS = 3  # 候选阶段连续一致天数（标签存档/确认邮件用；建议份数首日预警即执行）
-BODY_WEAK_DAYS = 2  # 已确认鱼身后，三要素连续不满足第几天触发"鱼身走弱"提示（当天仓位不动）
-BODY_DROP_DAYS = 3  # 已确认鱼身后，连续不满足达到该天数才一次性降档（1=旧的当天即降）
+BODY_HOLD_MIN_SCORE = 2  # 鱼身持有迟滞：已进入鱼身后总分 ≥ +2 且三要素 ≥ 2/3 即继续持有鱼身
+# 旧 3 日降档/观察期常量已停用（2026-12-16 决策，采用 docs/rule-variants-v4-hold.md 的 B 方案）；
+# 仅保留名称供历史回测脚本赋值，避免旧脚本 AttributeError。
+BODY_WEAK_DAYS = 2
+BODY_DROP_DAYS = 3
 SCORE_EXTREME = 4  # 8 信号总分绝对值达到该值触发"强信号"共振提醒（提前指标，每段行情一次）
 WINDOW_DAYS = 28  # 转换确认后的复述窗口
 # 窗口内提醒阈值：(14, 28) = 第 14 天复述一次（简化版）+ 第 28 天窗口结束确认。
@@ -86,7 +90,7 @@ STAGE_BODY = "鱼身"
 
 TOTAL_PARTS = 30  # 总资金拆分为 30 份
 # 各阶段建议持仓份数：鱼身确认前上限 5 成（中美双鱼头共振上限 6 成；
-# 任一方鱼身三要素达 2/3 时放宽至 8 成）；仅鱼身（三要素齐备）给满仓
+# 任一方鱼身三要素达 2/3 时放宽至 8 成）；仅鱼身（三要素齐备或持有期）给满仓
 STAGE_POSITION = {
     "鱼尾风险区": 0,
     "偏鱼尾": 3,
@@ -95,13 +99,12 @@ STAGE_POSITION = {
     "鱼头区域": 15,
     STAGE_BODY: 30,
 }
-BODY_WEAK_POSITION = 15  # 鱼身观察期（已确认鱼身后要素走弱）：先降档至 5 成、分批卖出
 
 # 跨市场联动（仅美国 -> 中国；只影响建议仓位，不改评分/阶段判定）：
 # 按美国档位分档：鱼身 +12、鱼头区域 +6、偏鱼头 0、中性 -6、偏鱼尾 -10、鱼尾 -12；
 # 2026-12-14 决策：取消“中国鱼头区域及以上时负向扣减减半”——
 # 三段历史回测显示减半无回撤收益、反而拖累收益（见 docs/rule-variants-2019_2026.md），
-# 负向扣减对全部中国阶段一致；对美国所有阶段生效（含鱼身），鱼身观察期不叠加，
+# 负向扣减对全部中国阶段一致；对美国所有阶段生效（含鱼身），
 # 仅实际调整仓位时在邮件中提示。
 # 中美同处鱼头区域时美国进入 6 成共振档（18/30）；中国非鱼身阶段默认封顶 18/30，
 # 中美任一方鱼身三要素达 2/3（鱼身预警）时放宽至 8 成（24/30）。
@@ -707,8 +710,6 @@ def effective_parts(result: dict) -> int | None:
     美国不再输出股票购买份数（仅作外部环境输入）。"""
     if result.get("region") == "us":
         return None
-    if result.get("observed"):
-        return BODY_WEAK_POSITION
     parts = result.get("position_parts")
     if parts is None:
         return None
@@ -720,12 +721,10 @@ def effective_parts(result: dict) -> int | None:
 
 
 def result_position_text(result: dict) -> str | None:
-    """按判定结果给建议持仓文案（含美国联动调整）；鱼身观察期按降档档位展示。"""
+    """按判定结果给建议持仓文案（含美国联动调整）。"""
     parts = effective_parts(result)
     if parts is None:
         return None
-    if result.get("observed"):
-        return f"{parts}/{TOTAL_PARTS} 份（约 5 成 · 鱼身观察期）"
     return parts_text(parts)
 
 
@@ -759,7 +758,7 @@ def body_near_state(result: dict | None) -> bool:
 def cross_note(result: dict) -> str | None:
     """跨市场联动提示：仅中国、且在联动使建议仓位实际变化时返回（美国 -> 中国）。"""
     delta = int(result.get("cross_delta") or 0)
-    if delta == 0 or result.get("observed"):
+    if delta == 0:
         return None
     base = result.get("position_parts")
     new = effective_parts(result)
@@ -801,10 +800,8 @@ def apply_cross_positions(results: dict[str, dict]) -> None:
     cn_stage = cn.get("stage")
     us_stage = us.get("stage")
     cn["cross_us_stage"] = us_stage
-    # 鱼身观察期已固定降档 5 成，不再叠加美国联动；其余阶段负向扣减一致（不减半）
-    cn["cross_delta"] = 0 if cn.get("observed") else cross_delta_for(us_stage, cn_stage)
-    if (cn_stage == "鱼头区域" and us_stage == "鱼头区域"
-            and not cn.get("observed") and not us.get("observed")):
+    cn["cross_delta"] = cross_delta_for(us_stage, cn_stage)
+    if cn_stage == "鱼头区域" and us_stage == "鱼头区域":
         us["position_parts"] = DUAL_HEAD_POSITION
 
 
@@ -1083,11 +1080,16 @@ def compute_commodities(series: dict[str, list]) -> list[dict]:
 
 
 def compute_region(region: str, series: dict[str, list], assets: dict[str, dict],
-                   confirmed_stage: str | None, body_miss_streak: int = 0) -> dict | None:
+                   confirmed_stage: str | None, body_miss_streak: int = 0,
+                   body_holding: bool | None = None) -> dict | None:
     """计算某地区当前有效阶段；数据不足返回 None。
 
-    body_miss_streak 为截至昨日、已确认鱼身后"三要素未齐备"的连续天数
-    （由状态机持久化；资产数据缺失时不计数也不清零）。
+    鱼身持有迟滞（2026-12-16 决策，V4-B，见 docs/rule-variants-v4-hold.md）：
+    - 三要素 3/3 齐备 → 进入/维持鱼身；
+    - 已处于鱼身持有状态（body_holding=True）时，总分 ≥ +2 且三要素 ≥ 2/3 → 继续鱼身；
+    - 否则退出鱼身，按 8 信号分数回落对应阶段。
+    body_miss_streak / confirmed_stage 仅作旧调用签名兼容，不再参与降档判断；
+    body_holding 为 None 时回退用 confirmed_stage == 鱼身 作为此前持有状态。
     """
     checks = us_checks(series) if region == "us" else cn_checks(series)
     if not checks:
@@ -1096,42 +1098,32 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
     score_stage, advice = verdict_of(score)
     body = body_confirm(series, assets, region)
 
-    # 鱼身走弱计数：仅"已确认鱼身"期间累计；修复清零，资产缺失保持原值
-    if confirmed_stage == STAGE_BODY:
-        if body is None:
-            streak = int(body_miss_streak or 0)
-        elif body["all_confirmed"]:
-            streak = 0
-        else:
-            streak = int(body_miss_streak or 0) + 1
+    if body_holding is None:
+        body_holding = confirmed_stage == STAGE_BODY
+    prev_holding = bool(body_holding)
+    if body is None:
+        # 资产数据缺失：保持此前鱼身持有状态，不做进出
+        holding = prev_holding
+    elif body["all_confirmed"]:
+        holding = True
+    elif (prev_holding and score >= BODY_HOLD_MIN_SCORE
+          and body["confirmed_count"] >= body["total"] - 1):
+        holding = True
     else:
-        streak = 0
-    body_broken = (confirmed_stage == STAGE_BODY and body is not None
-                   and not body["all_confirmed"])
-    # 观察期降档：连续 BODY_DROP_DAYS 天不满足才生效（前两日维持鱼身仓位）
-    observed = body_broken and streak >= BODY_DROP_DAYS
+        holding = False
 
     if body and body["all_confirmed"]:
         stage = STAGE_BODY
         advice = ("鱼身主升确认：三要素齐备，属于历史上最值得持有的阶段；"
                   "后续紧盯量能与低点是否维持，任一要素走坏需重新评估")
-    elif body is None and confirmed_stage == STAGE_BODY:
-        # 资产数据缺失时，不因数据缺口把"鱼身"误判为退出
+    elif body is None and holding:
         stage = STAGE_BODY
-        advice = "维持鱼身判定（资产数据暂缺，三要素暂无法复核），待数据恢复后重新评估"
-    elif body_broken and not observed:
-        # 走弱第 1~2 天：维持鱼身与满仓，等连续三日确认
+        advice = "鱼身持有期：资产数据暂缺，三要素暂无法复核，维持此前鱼身判定，待数据恢复后重新评估"
+    elif holding:
         stage = STAGE_BODY
-        advice = (f"鱼身要素走弱第 {streak}/{BODY_DROP_DAYS} 天"
-                  f"（{body['confirmed_count']}/{body['total']} 满足）："
-                  f"约定连续 {BODY_DROP_DAYS} 天不满足才一次性降档，当前维持鱼身仓位不动；"
-                  "要素修复则继续鱼身")
-    elif observed:
-        stage = score_stage
-        advice = (f"鱼身观察期（{body['confirmed_count']}/{body['total']} 要素满足，"
-                  f"已连续 {streak} 天不满足）：一次性降档至 5 成"
-                  f"（{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份），建议分批卖出（如分 2~3 笔）；"
-                  "阶段确认切换后按新阶段持仓落位")
+        advice = (f"鱼身持有期（三要素 {body['confirmed_count']}/{body['total']} 满足，"
+                  f"8 信号总分 {score:+d}）：总分 ≥ +2 且三要素 ≥ 2/3，继续持有鱼身；"
+                  "后续若不再满足则按当日 8 信号分数回落对应阶段")
     else:
         stage = score_stage
 
@@ -1147,9 +1139,10 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
         "checks": checks,
         "body": body,
         "advice": advice,
-        "observed": observed,
-        "body_miss_streak": streak,
-        "position_parts": BODY_WEAK_POSITION if observed else STAGE_POSITION.get(stage),
+        "observed": False,
+        "body_holding": holding,
+        "body_miss_streak": 0,
+        "position_parts": STAGE_POSITION.get(stage),
     }
 
 
@@ -1173,7 +1166,8 @@ def divergence_lines(result: dict, indent: str = "") -> list[str]:
         lines.append(f"{indent}  逆风项：{detail}")
     lines.append(
         f"{indent}  阶段与鱼身资格维持不变（仓位上限于 {TOTAL_PARTS}/30；"
-        f"若受美国联动影响，实际建议持仓见下方说明）；逆风期不宜追高，紧盯三要素，连续 3 天不满足则按观察期降档"
+        f"若受美国联动影响，实际建议持仓见下方说明）；逆风期不宜追高，紧盯三要素，"
+        "一旦总分跌破 +2 或三要素低于 2/3 即退出鱼身"
     )
     return lines
 
@@ -1232,8 +1226,8 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
     r["last_run_date"] = today.isoformat()
     r["latest_stage"] = result["stage"]
     r["latest_score"] = result["score"]
-    # 鱼身走弱连续天数（供次日 compute_region 判断是否达到三日降档）
-    r["body_miss_streak"] = int(result.get("body_miss_streak") or 0)
+    # 鱼身持有状态（供次日 compute_region 判断迟滞退出）
+    r["body_holding"] = bool(result.get("body_holding"))
 
     stage = result["stage"]
     score = result["score"]
@@ -1369,13 +1363,8 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
                 "from": old, "to": stage, "score": score, "event": "confirm",
             })
             transition_today = True
-            # 确认邮件按"切换后"视角展示：观察期结束，持仓落位到新阶段（如 12/30）
+            # 确认邮件按切换后的阶段展示（建议份数在预警首日已按新阶段执行）
             confirm_result = result
-            if result.get("observed"):
-                confirm_result = dict(result)
-                confirm_result["observed"] = False
-                confirm_result["position_parts"] = STAGE_POSITION.get(stage)
-                confirm_result["advice"] = verdict_of(score)[1]
             # 中国侧：确认邮件按切换后的阶段重新计算美国联动（只改建议仓位）
             if region_key == "cn":
                 us_stage = result.get("cross_us_stage")
@@ -1395,9 +1384,6 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
     # 鱼身三要素 2/3 预警（与阶段预警独立，每 7 天最多一次）
     if not transition_today:
         body_near_warning(region_key, label, result, r, today, alerts)
-
-    # 已确认鱼身后某要素持续走弱 -> 提前预警（早于 3 天转换确认，按天计数）
-    body_weak_warning(region_key, label, result, r, today, alerts)
 
     # 8 信号极端共振（±SCORE_EXTREME）-> 强信号提醒（提前指标，每段行情只发一次）
     score_extreme_warning(region_key, label, result, r, today, alerts, prev_score)
@@ -1451,7 +1437,7 @@ def score_extreme_warning(region_key: str, label: str, result: dict, r: dict,
     else:
         lines.append("强信号含义：多项顶部信号共振，属提前指标——周期大概率处在 "
                      "偏鱼尾 → 鱼尾风险区 的下行通道中，需警惕提前进入防守状态。")
-    lines.append("建议：强信号是提前量而非确认，持仓纪律不变——仍按当前阶段/观察期上限执行，"
+    lines.append("建议：强信号是提前量而非确认，持仓纪律不变——仍按当前阶段上限执行，"
                  "不因共振提前重仓或清仓；阶段预警首日即按新阶段份数执行。")
     line = position_line(result)
     if line:
@@ -1465,48 +1451,6 @@ def score_extreme_warning(region_key: str, label: str, result: dict, r: dict,
         kind="强信号",
         headline=f"{label}强信号预警：总分 {score:+d}，"
                  f"{'底部' if sign > 0 else '顶部'}信号共振",
-        lines=lines,
-    )
-
-
-def body_weak_warning(region_key: str, label: str, result: dict, r: dict,
-                      today: date, alerts: list) -> None:
-    """鱼身走弱提示：已确认鱼身，三要素连续不满足第 BODY_WEAK_DAYS 天提醒。
-
-    前两日仓位不动；连续 BODY_DROP_DAYS 天不满足才一次性降档（由 compute_region 的
-    observed 触发）。每段走弱只提醒一次，修复后重置，再次走坏可再次提醒。
-    资产数据缺失时不计数也不清零。
-    """
-    if r.get("confirmed") != STAGE_BODY:
-        r["body_weak_warned"] = False
-        return
-    body = result.get("body")
-    if body is None:
-        return
-    streak = int(result.get("body_miss_streak") or 0)
-    if body["all_confirmed"] or streak <= 0:
-        r["body_weak_warned"] = False
-        return
-    if streak != BODY_WEAK_DAYS or r.get("body_weak_warned"):
-        return
-    r["body_weak_warned"] = True
-
-    broken = [c for c in body["checks"] if not c["confirmed"]]
-    names = "、".join(c["label"] for c in broken)
-    lines = [f"鱼身三要素（{body['asset']}）：满足 {body['confirmed_count']}/{body['total']}"]
-    for c in body["checks"]:
-        mark = "[满足]" if c["confirmed"] else "[未满足]"
-        lines.append(f"  {mark} {c['label']}：{c['detail']}")
-    lines.append(f"「{names}」已连续 {streak} 天不满足（走弱观察第 {streak}/{BODY_DROP_DAYS} 天）；"
-                 f"仓位纪律：前两日不动，连续 {BODY_DROP_DAYS} 天不满足才一次性降档至 5 成"
-                 f"（{BODY_WEAK_POSITION}/{TOTAL_PARTS} 份）。")
-    lines.append("建议：今天维持鱼身仓位、不做减仓；第 3 天仍未修复再一次性减仓"
-                 "（如分 2~3 笔）；要素修复则继续鱼身。")
-    add_alert(
-        alerts, region_key,
-        short=f"{label}鱼身走弱预警",
-        kind="鱼身走弱",
-        headline=f"{label}鱼身走弱预警：「{names}」连续 {streak} 天不满足（仓位暂不动）",
         lines=lines,
     )
 
@@ -1530,8 +1474,9 @@ def body_near_warning(region_key: str, label: str, result: dict, r: dict,
         lines.append(f"  {mark} {c['label']}：{c['detail']}")
     missing = "、".join(c["label"] for c in body["checks"] if not c["confirmed"])
     lines.append(f"距鱼身只差 1 项：「{missing}」")
-    lines.append("建议：紧盯该项的周度变化；三项齐备当天即按鱼身满仓执行，"
-                 "状态连续 3 天确认（用于存档与复盘）；确认结束会发送提醒。")
+    lines.append("建议：紧盯该项的周度变化；三项齐备当天即按鱼身满仓执行；"
+                 "进入鱼身后，总分 ≥ +2 且三要素 ≥ 2/3 将继续持有鱼身（不满足则按分数回落），"
+                 "状态连续 3 天一致仅用于存档与确认提醒。")
     pos = result_position_text(result)
     if pos:
         lines.append(f"当前阶段（{result['stage']}）建议持仓：{pos}")
@@ -1822,7 +1767,7 @@ def crisis_watch(state: dict, results: dict, assets: dict, alerts: list) -> None
         f"触发读数（沪深300，{data_date.isoformat()} 收盘）：收盘 {metrics['close']:.2f}，"
         f"{trigger_txt}；{vol_txt}。",
         f"只提醒、不改仓：系统评分、阶段与建议份数均未变化，当前仍为{stage}{score_txt}，"
-        f"建议 {pos_txt}（联动与观察期规则照旧执行）。",
+        f"建议 {pos_txt}（联动规则照旧执行）。",
         "",
         "《危机应急手册》四步（详见 docs/macro-methodology.md）：",
         "第 0 步 判类型（三问）：",
@@ -1868,13 +1813,12 @@ KIND_TAG = {
     "窗口复述": "窗口复述",
     "窗口结束": "转换窗口结束",
     "鱼身预警": "鱼身临界预警",
-    "鱼身走弱": "鱼身走弱预警",
     "强信号": "强信号预警",
     "数据异常": "数据源异常",
     "定期报告": "定期报告",
 }
 # 一封邮件含多类提醒时，取优先级最高的类型作为主题标签
-KIND_PRIORITY = ("转换确认", "转换预警", "危机观察", "鱼身走弱", "数据异常", "强信号",
+KIND_PRIORITY = ("转换确认", "转换预警", "危机观察", "数据异常", "强信号",
                  "鱼身预警", "窗口结束", "窗口复述", "定期报告", "监控启动")
 
 
@@ -1899,12 +1843,7 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
                             f"（总分 {res['score']:+d}{body_note}；美股长期持有）")
             continue
         parts = effective_parts(res)
-        if parts is None:
-            pos_note = ""
-        elif res.get("observed"):
-            pos_note = f"，建议 {parts}/{TOTAL_PARTS} 份（观察期）"
-        else:
-            pos_note = f"，建议 {parts}/{TOTAL_PARTS} 份"
+        pos_note = f"，建议 {parts}/{TOTAL_PARTS} 份" if parts is not None else ""
         snapshot.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}{pos_note}）")
 
     # ① 本次要点（主要信息在前）
@@ -1999,8 +1938,9 @@ def save_json(path: Path, data) -> None:
 def update_live_track(results: dict, assets: dict, today: date) -> None:
     """实盘跟踪快照（供 App「历史统计」实盘跟踪区展示，独立于回测）。
 
-    每个运行日写一条：date=决策日、parts=当日建议份数（含联动与观察期降档）、
-    stage=当日阶段、close=决策时可用的沪深300最新收盘（即上一交易日收盘）。
+    每个运行日写一条：date=决策日、parts=当日建议份数（含联动）、
+    stage=当日阶段、close=决策时可用的沪深300最新收盘（即上一交易日收盘）、
+    holding=是否处于鱼身持有期（三要素未齐备但按迟滞规则继续持有）。
     App 端按相邻快照计算：区间指数涨跌 = close[i]/close[i-1] − 1，
     区间策略收益 = 前一条快照的 parts/30 × 区间指数涨跌（不含利息/股息/成本）。
     同日重跑覆盖当日记录（幂等）。
@@ -2020,7 +1960,7 @@ def update_live_track(results: dict, assets: dict, today: date) -> None:
         "stage": cn.get("stage"),
         "close": round(float(close), 2),
         "score": cn.get("score"),
-        "observed": bool(cn.get("observed")),
+        "holding": bool(cn.get("body_holding")),
     })
     records.sort(key=lambda r: r.get("date") or "")
     save_json(LIVE_TRACK_PATH, {
@@ -2077,8 +2017,11 @@ def main() -> int:
     alerts: list[dict] = []
     for key, label in REGIONS:
         r = regions_state.setdefault(key, {})
+        prev_holding = r.get("body_holding")
+        if prev_holding is None:
+            prev_holding = r.get("confirmed") == STAGE_BODY
         result = compute_region(key, series, assets, r.get("confirmed"),
-                                int(r.get("body_miss_streak") or 0))
+                                int(r.get("body_miss_streak") or 0), bool(prev_holding))
         if result is None:
             print(f"[{label}] 评分数据不足，本次跳过（不修改状态）", file=sys.stderr)
             continue

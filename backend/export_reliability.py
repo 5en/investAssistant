@@ -3,7 +3,7 @@
 """
 历史统计导出（App「历史统计 · 系统可靠性」页面数据源）。
 
-用现行生产规则（V3b）对 2019-10 起的历史数据做一次「时点严格」连续重演，
+用现行生产规则（V4-B 鱼身持有迟滞）对 2019-10 起的历史数据做一次「时点严格」连续重演，
 导出逐日净值、分窗口 / 年度 / 全期指标、调仓事件明细、可靠性统计，
 写入 app/src/main/assets/macro_history.json（打包进 APK，离线可看）。
 
@@ -11,8 +11,8 @@
 - 数据与信号严格沿用 backtest_sim.simulate（只用当日 07:43 已经可见的数据，
   与模拟邮件 / 规则变体回测同一套生产函数）；
 - 策略日收益 = 前一日建议份数/30 × 沪深300 当日涨跌；
-  **不含现金利息、不含股息、不含交易成本与滑点**（与 docs/rule-variants-2019_2026.md
-  的 V3b 数值略有差异：那边含现金利息且三段窗口各自独立重演，本页为连续重演）；
+  **不含现金利息、不含股息、不含交易成本与滑点**（与 docs/rule-variants-v4-hold.md
+  的 B 方案数值口径一致，但本页为连续重演、不重置分段基准）；
 - 回测区间从 2019-10-01 连续重演至运行当日；
 - 分窗口（2019-10~2020-12 / 2021-01~2023-12 / 2024-01~至今）只是对同一条连续
   每日序列的展示切分；
@@ -106,8 +106,8 @@ def summarize(recs: list[dict], nav: list[float], bench: list[float],
 
 
 def build_data(end: date) -> dict:
-    # 生产规则（V3b）显式锁定，避免受历史变体开关影响
-    m.BODY_DROP_DAYS = 3
+    # 生产规则（V4-B 鱼身持有迟滞）显式锁定，避免受历史变体开关影响
+    m.BODY_HOLD_MIN_SCORE = 2
     m.US_LINKAGE_HALF = False
     m.VOLUME_RELAX = True
 
@@ -273,7 +273,7 @@ def build_data(end: date) -> dict:
 
     return {
         "generatedAt": datetime.now(m.TZ).strftime("%Y-%m-%d %H:%M"),
-        "ruleVersion": "V3b（三日降级 / 去联动减半 / 量能放宽）",
+        "ruleVersion": "V4-B（鱼身持有迟滞：三要素3/3 或 总分≥+2且三要素≥2/3）",
         "benchmark": "沪深300",
         "start": recs[0]["d"],
         "end": recs[-1]["d"],

@@ -150,6 +150,7 @@ class MacroHistoryRepository(private val context: Context) {
             lastDate = last.date,
             latestParts = last.parts,
             latestStage = last.stage,
+            latestHolding = last.holding,
             latestObserved = last.observed
         )
     }

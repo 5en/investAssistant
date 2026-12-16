@@ -585,7 +585,7 @@ private fun LiveTrackCard(live: LiveTrackState?) {
                     )
                 }
                 Text(
-                    "最新建议：${live.latestStage ?: "—"}${if (live.latestObserved) "（鱼身观察期）" else ""}" +
+                    "最新建议：${live.latestStage ?: "—"}${if (live.latestHolding) "（鱼身持有期）" else ""}" +
                         " · 建议持仓 ${live.latestParts ?: 0}/30 份",
                     fontSize = 11.sp, fontWeight = FontWeight.Medium
                 )

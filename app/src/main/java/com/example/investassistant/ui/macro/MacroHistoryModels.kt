@@ -126,7 +126,8 @@ data class LiveTrackFile(
 
 /**
  * 实盘快照：date=决策日，parts=当日建议份数，stage=当日阶段，
- * close=决策时可用的沪深300 最新收盘（即上一交易日收盘）。
+ * close=决策时可用的沪深300 最新收盘（即上一交易日收盘）；
+ * holding=是否处于鱼身持有期（三要素未齐备但按迟滞规则继续持有鱼身）。
  */
 data class LiveRecord(
     val date: String? = null,
@@ -134,6 +135,8 @@ data class LiveRecord(
     val stage: String? = null,
     val close: Double? = null,
     val score: Int? = null,
+    val holding: Boolean = false,
+    /** 旧字段（2026-12-16 前 3 日观察期规则），仅兼容历史记录 */
     val observed: Boolean = false
 )
 
@@ -156,5 +159,6 @@ data class LiveTrackState(
     val lastDate: String? = null,
     val latestParts: Int? = null,
     val latestStage: String? = null,
+    val latestHolding: Boolean = false,
     val latestObserved: Boolean = false
 )

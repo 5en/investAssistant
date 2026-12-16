@@ -560,8 +560,11 @@ def simulate(start: date, end: date) -> tuple[list[dict], dict]:
         results: dict[str, dict] = {}
         for key, label in m.REGIONS:
             r = regions_state.setdefault(key, {})
+            prev_holding = r.get("body_holding")
+            if prev_holding is None:
+                prev_holding = r.get("confirmed") == m.STAGE_BODY
             result = m.compute_region(key, series, today_assets, r.get("confirmed"),
-                                      int(r.get("body_miss_streak") or 0))
+                                      int(r.get("body_miss_streak") or 0), bool(prev_holding))
             if result is None:
                 continue
             results[key] = result
@@ -589,7 +592,9 @@ def simulate(start: date, end: date) -> tuple[list[dict], dict]:
                 "stage": result.get("stage"),
                 "score": result.get("score"),
                 "parts": m.effective_parts(result),
-                "observed": bool(result.get("observed")),
+                "observed": False,
+                "body_holding": bool(result.get("body_holding")),
+                "body_all_confirmed": bool((result.get("body") or {}).get("all_confirmed")),
                 "close": close,
                 "fed_rate": fed_rate,
             }
@@ -629,9 +634,9 @@ def render(start: date, end: date, emails: list[dict], out_path: Path, meta: dic
     lines.append("")
     lines.append("## 模拟口径说明")
     lines.append("")
-    lines.append("- 判定、状态机（3 天确认 / 4 周复述窗口 / 鱼身三要素 / 走弱预警 / 强信号 / 仓位与中美联动）、"
+    lines.append("- 判定、状态机（3 天确认 / 4 周复述窗口 / 鱼身三要素 / 鱼身持有迟滞 / 强信号 / 仓位与中美联动）、"
                  "邮件排版均直接调用生产代码 `backend/macro_alert.py`，未做任何手工调整；")
-    lines.append("- 规则版本：鱼身降级需连续 3 日不满足才一次性降档（前两日仓位不动）；"
+    lines.append("- 规则版本（2026-12-16 起 V4-B）：进入鱼身后，三要素 3/3 或（8 信号总分 ≥ +2 且三要素 ≥ 2/3）继续持有鱼身，否则当日退出按分数回落（不再有 3 日降档 / 观察期 15 份 / 走弱预警）；"
                  "美国负向联动不再减半（2026-12-14 起，负向扣减对全部中国阶段一致）；"
                  "鱼身量能条件允许"
                  "“60 日新高 + MA60 上行”替代放量；美国不输出买美股份数（仅作外部环境）；"
@@ -699,7 +704,7 @@ def render(start: date, end: date, emails: list[dict], out_path: Path, meta: dic
                      f"口径宁可晚绝不早，代价是信号到达晚于真实公告数日。")
         lines.append("")
 
-    # 阶段与仓位轨迹（逐日快照，任一方阶段/仓位/观察期变化时记录）
+    # 阶段与仓位轨迹（逐日快照，任一方阶段/仓位/鱼身持有期变化时记录）
     daily = meta.get("daily") or []
     if daily:
         lines.append("### 阶段与仓位轨迹（逐日快照，阶段或仓位变化时记录）")
@@ -715,14 +720,14 @@ def render(start: date, end: date, emails: list[dict], out_path: Path, meta: dic
                 if not info:
                     continue
                 stage = info["stage"] or "—"
-                if info.get("observed"):
-                    stage += "（观察期）"
+                if info.get("body_holding") and not info.get("body_all_confirmed"):
+                    stage += "（持有期）"
                 score = info.get("score")
                 score_txt = f"{score:+d}" if score is not None else "—"
                 parts = info.get("parts")
                 parts_txt = f"{parts}/30" if parts is not None else "—"
                 cells[k] = f"{stage} · 总分 {score_txt} · {parts_txt}"
-                state_key[k] = (info["stage"], info.get("observed"), info.get("parts"))
+                state_key[k] = (info["stage"], info.get("body_holding"), info.get("parts"))
             changed = any(state_key[k] != last_state.get(k) for k in state_key)
             if changed:
                 lines.append(f"| {snap['date']} | {cells.get('cn', '—')} | {cells.get('us', '—')} |")

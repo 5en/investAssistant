@@ -1,6 +1,6 @@
 # 宏观周期判定：方法与技术说明
 
-> 适用版本：2026-12-16（初版 + 历史统计页 + 危机观察）
+> 适用版本：2026-12-16（初版 + 历史统计页 + 危机观察 + V4-B 鱼身持有迟滞）
 > 读者：作者本人（技术细节）+ 投资人（原理与风险）。前半部分白话，后半部分工程口径。
 > **维护约定**：凡改动宏观相关代码（`ui/macro/*.kt`、`backend/macro_alert.py`）、数据源、阈值、仓位规则，必须同步更新本文对应章节，并在文末「更新记录」追加一行。
 
@@ -36,7 +36,7 @@
 
 **跨市场联动**：美国只作为中国的「外部环境」，美国档位会加 / 减中国的建议仓位，但不改中国评分和阶段。美国自己不给仓位建议。
 
-**鱼身观察期**：鱼身确认后若三要素走坏，前 2 天只预警不动仓，连续 3 天不满足才一次性降到 5 成。
+**鱼身持有迟滞（2026-12-16 起）**：三要素齐备即进入鱼身（满仓 30/30）；进入后只要 8 信号总分 ≥ +2 且三要素仍满足 2/3，就继续留在鱼身；不再满足才退出，按 8 信号分数回到对应档位（不再有「连续 3 天降档到 5 成」的观察期）。
 
 ### 3. 数据从哪来
 
@@ -72,7 +72,7 @@
 
 ### 6. 黑天鹅 / 流动性危机：应急手册
 
-系统规则是为「月频宏观信号 + 日线趋势」设计的，**不识别**黑天鹅、流动性危机这类由强制卖出引起的急跌：8 信号多为月度数据，赶不上一两天的踩踏；鱼身三要素要连续 3 天不满足才降档。所以危机里**只靠系统来不及**，下面是手动应急卡。（系统本身不因危机改仓，只会在触发时多发一封【危机观察】提醒邮件，见本节末尾。）
+系统规则是为「月频宏观信号 + 日线趋势」设计的，**不识别**黑天鹅、流动性危机这类由强制卖出引起的急跌：8 信号多为月度数据，赶不上一两天的踩踏；鱼身退出虽有持有迟滞（总分 ≥ +2 且三要素 ≥ 2/3 暂不退），也挡不住连续急跌。所以危机里**只靠系统来不及**，下面是手动应急卡。（系统本身不因危机改仓，只会在触发时多发一封【危机观察】提醒邮件，见本节末尾。）
 
 **第 0 步 先判类型（三问）**
 
@@ -225,10 +225,15 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 - 放量路径：`20 日均量 ÷ 120 日均量 ≥ 1.2` **且** 20 日涨幅 ≥ +2%（`最新 close ÷ 21 根前 close − 1`）；
 - 趋势路径（VOLUME_RELAX 放宽口径）：最新收盘价 ≥ 近 60 日最高收盘价 **且** MA60（近 60 日均值）> 5 个交易日前 MA60（`size-65 .. size-5` 区间均值）。
 
-**降级与观察期**
+**鱼身持有迟滞（退出规则，2026-12-16 决策 V4-B）**
 
-- 三要素 2/3 满足时页面提示「鱼身观察期」：前 2 日仅预警、仓位不动；**连续 3 日不满足**才一次性降档至 `BODY_WEAK_POSITION_PARTS = 15/30`（5 成，可分 2~3 笔卖出）；要素修复则维持鱼身。连续天数的判断在后端状态机执行，App 只展示当日快照与提示。
-- 背离警示：鱼身确认但 8 信号总分 ≤ −1 时，页面提示「背离警示」并列逆风项；**阶段与鱼身资格维持不变**，不自动改变仓位。
+- **进入**：三要素 3/3 齐备 → 进入/维持鱼身（满仓 30/30）。
+- **继续持有**：已处于鱼身持有状态（后端 `state.regions[*].body_holding=True`）时，若三要素未齐备，只要 8 信号总分 ≥ `BODY_HOLD_MIN_SCORE = 2` 且三要素 ≥ 2/3（`confirmed_count ≥ total − 1`），继续留在鱼身（30/30）。
+- **退出**：上述条件不满足 → 当日退出鱼身，阶段回落为当日 8 信号分数档位（鱼头区域 / 偏鱼头 / 中性 / 偏鱼尾 / 鱼尾风险区）。
+- **数据缺失**：参考资产数据缺失（三要素无法计算）时保持此前持有状态不变，不做进出。
+- 后端状态存在 `state.regions[*].body_holding`；App 用 `MacroBodyHoldStore.kt`（SharedPreferences 单布尔值）保存上一状态按同一规则推进。
+- 旧规则（观察期 15/30、连续 3 日不满足降档、鱼身走弱预警）已停用；规则对比与采纳依据见 `docs/rule-variants-v4-hold.md`（仅采纳 B 仅迟滞，联动调整与仓位提升未采纳）。
+- 背离警示：鱼身确认但 8 信号总分 ≤ −1 时，页面提示「背离警示」并列逆风项；**阶段与鱼身资格维持不变**（三要素仍 3/3，不自动改变仓位；若之后三要素回落到 2/3 及以下，因总分 ≤ −1 不满足 ≥ +2，会按持有迟滞规则退出鱼身）。
 
 ### 2.5 跨市场联动与最终建议仓位（`MacroScreen.kt` `CycleCard`）
 
@@ -254,6 +259,8 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 6. 美国只显示外部环境说明，不给建议持仓。
 
 > 2026-12-14 决策：取消「中国鱼头区域及以上时负向扣减减半」→ 负向扣减对所有中国阶段一致（`US_LINKAGE_HALF = False`），见 `docs/rule-variants-2019_2026.md`。
+>
+> 2026-12-16 起鱼身持有期阶段仍为「鱼身」，联动按鱼身档正常叠加（不再有观察期固定 15/30 且不叠加联动的特例）。
 
 ### 2.6 大宗商品袖套（`MacroCommodity.kt`）
 
@@ -284,9 +291,9 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 与 App 同源数据、同口径规则（**Kotlin 与 Python 两套实现，改规则必须双向同步**）。每日运行（见 `.github/workflows`），通过 QQ 邮箱 SMTP 发信，状态落 `backend/state.json`，历史落 `backend/history.json`。
 
 - 状态机：候选阶段连续 `CONFIRM_DAYS = 3` 天一致才确认切换（存档/复盘用）；建议份数按预警首日执行。
-- 鱼身走弱：已确认鱼身后三要素连续不满足，第 `BODY_WEAK_DAYS = 2` 天提示「鱼身走弱」（当天仓位不动），第 `BODY_DROP_DAYS = 3` 天一次性降档至 15/30。
+- 鱼身持有迟滞：`compute_region` 按 `body_holding` 状态推进——三要素齐备进入鱼身；已持有且总分 ≥ `BODY_HOLD_MIN_SCORE = 2`、三要素 ≥ 2/3 继续鱼身；否则退出按分数回落。`process_region` 每日把结果写回 `state.regions[*].body_holding`；旧 `BODY_WEAK_DAYS / BODY_DROP_DAYS / 观察期 15 份 / 鱼身走弱预警` 已停用（常量仅保留用于旧脚本兼容）。
 - 强信号提醒：8 信号总分绝对值 ≥ `SCORE_EXTREME = 4`（每段行情一次，提前指标）。
-- 警示类：鱼身确认但总分 ≤ −1 的背离警示、三要素走弱提示等。
+- 警示类：鱼身确认但总分 ≤ −1 的背离警示、鱼身三要素 2/3 临界预警等。
 - 转换确认后 `WINDOW_DAYS = 28` 天窗口，第 14 / 28 天复述；另有月度定期报告（`REPORT_CADENCE = "monthly"`）。
 - 数据管道：数据源连续失败 ≥ `SOURCE_ALERT_DAYS = 3` 天提醒「数据管道异常」，之后每 ≥7 天提醒一次。
 - 危机观察：沪深300 单日 ≤ −4% 或 3 日累计 ≤ −7% 时发只提醒、不改仓的【危机观察】邮件（见 2.10）。
@@ -298,11 +305,11 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 
 **2.9.1 回测口径（`backend/export_reliability.py` → `app/src/main/assets/macro_history.json`）**
 
-- 复用 `backend/backtest_sim.py` 的 `simulate(start, end)`，**一次连续重演** `START = 2019-10-01` → 运行当日（导出时间 2026-12-15，2633 个快照日）；规则口径固定为生产 V3b：`BODY_DROP_DAYS=3`、`US_LINKAGE_HALF=False`、`VOLUME_RELAX=True`。所有规则产出直接调用生产函数，无未来数据。
-- 快照 `meta["daily"]`：`{date, cn:{stage, score, parts, observed, close, fed_rate}}`，`close` 为当日 07:43 前已知的最近收盘（通常是前一交易日收盘）。
+- 复用 `backend/backtest_sim.py` 的 `simulate(start, end)`，**一次连续重演** `START = 2019-10-01` → 运行当日（导出时间 2026-12-16，2634 个快照日）；规则口径固定为生产 V4-B：`BODY_HOLD_MIN_SCORE=2`（鱼身持有迟滞）、`US_LINKAGE_HALF=False`、`VOLUME_RELAX=True`。所有规则产出直接调用生产函数，无未来数据。
+- 快照 `meta["daily"]`：`{date, cn:{stage, score, parts, body_holding, body_all_confirmed, observed, close, fed_rate}}`（`observed` 为旧字段占位，恒为 false；`body_holding` 表示处于鱼身持有期，`body_all_confirmed` 表示三要素 3/3 齐备），`close` 为当日 07:43 前已知的最近收盘（通常是前一交易日收盘）。
 - 收益公式（**不含现金利息、股息、交易成本、滑点**）：相邻快照 `idxRet = close[i]/close[i-1] − 1`，`stratRet = parts[i-1]/30 × idxRet`，净值逐日复利（起点 1.0）。benchmark 为沪深300 价格收益。
 - 汇总 `overall` / 三窗口 `windows`（2019-10~2020-12、2021-01~2023-12、2024-01~至今）/ 逐年 `yearly`：策略收益、指数收益、超额、年化（按 252 交易日或快照日折算）、策略/指数最大回撤、平均仓位份数、调仓次数、空仓占比、天数。
-  > 与 `docs/rule-variants-2019_2026.md` 的窗口数字口径不同：那边含现金计息且分段独立重演，本页是连续复利 + 纯价格收益。
+  > 与 `docs/rule-variants-2019_2026.md` 的窗口数字口径不同：那边含现金计息且分段独立重演，本页是连续复利 + 纯价格收益；本页现行 V4-B 数字与 `docs/rule-variants-v4-hold.md` 的 B 方案（纯价格收益、连续重演）一致。
 - `events`：建议份数变化的逐条明细 `{d, from, to, dir, stage, idx20, idx60, notice}`；`dir` 为 add / cut，`idx20/60` 为事件日快照收盘起 20 / 60 个交易日后的指数涨跌，`notice` 为当日邮件类型（剔除「定期报告 / 窗口复述 / 窗口结束 / 监控启动」）。
 - `reliability`：
   - `stageForward`：六个阶段（鱼头区域 / 偏鱼头 / 中性 / 偏鱼尾 / 鱼尾风险区 / 鱼身）快照后 20 / 60 日指数平均涨跌与 60 日胜率、天数；
@@ -312,7 +319,7 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 
 **2.9.2 实盘跟踪（`backend/live_track.json`）**
 
-- 写入：`backend/macro_alert.py` 的 `update_live_track(results, assets, today)` 在每次正常运行时（非 dry-run）调用，记录 `{date, parts(联动后最终份数 effective_parts), stage, close(当日可得沪深300最新收盘), score, observed}`；同一天重跑覆盖当日记录，按日期排序。缺中国结果或收盘时跳过并打日志。
+- 写入：`backend/macro_alert.py` 的 `update_live_track(results, assets, today)` 在每次正常运行时（非 dry-run）调用，记录 `{date, parts(联动后最终份数 effective_parts), stage, close(当日可得沪深300最新收盘), score, holding(是否鱼身持有期)}`；同一天重跑覆盖当日记录，按日期排序。缺中国结果或收盘时跳过并打日志。旧字段 `observed` 仅兼容历史记录。
 - 提交：`.github/workflows/macro-alert.yml` 的提交步骤同时 `git add backend/live_track.json`，随状态文件一起入库（仓库为公有）。
 - 读取：`ui/macro/MacroHistoryRepository.kt` 的 `loadLive()` 每次打开页面按顺序尝试多个数据源（`HttpURLConnection`，6s 连接 / 8s 读取，加时间戳防缓存），任一成功即止：① jsDelivr 镜像 `https://cdn.jsdelivr.net/gh/5en/investAssistant@master/backend/live_track.json`（国内可直连）；② `https://fastly.jsdelivr.net/gh/...`（备用节点）；③ GitHub 原始地址 `raw.githubusercontent.com`（国内常不可达，兜底）。成功解析后写本地缓存 `filesDir/macro_live_cache.json`，全部失败则回退缓存并提示「实盘数据更新失败，显示上次缓存」。
   - jsDelivr 对 `@master` 分支文件有缓存（最长约 12 小时）：`.github/workflows/macro-alert.yml` 在提交推送后调用 `https://purge.jsdelivr.net/gh/5en/investAssistant@master/backend/live_track.json` 主动清缓存，保证 App 能立刻读到新快照。
@@ -333,7 +340,7 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
   - **触发送信**：距 `last_alert_date` ≥ `CRISIS_REMIND_DAYS = 7` 自然日才发（此前不在观察期即首日提醒），同时更新 `since`（本轮首次触发日）、`last_trigger_date`、`last_alert_date`；冷却期内再次触发只更新 `last_trigger_date`、`active`，不发信。
   - **自动结束**：未触发且距 `last_trigger_date` ≥ `CRISIS_RESET_DAYS = 10` 自然日 → `active=False, since=None`（静默，不发解除邮件）。
   - 数据缺失（< 4 根或收盘为空）：返回 None，不触发、不写状态。
-- 提醒类型 `kind="危机观察"`，`KIND_TAG["危机观察"] = "危机观察"`，`KIND_PRIORITY` 排在「转换预警」之后、「鱼身走弱」之前（主题标签 `[投资助手·危机观察]`）。内容：触发读数、当前系统阶段 / 总分 / 建议份数（明确「只提醒、不改仓」）、《危机应急手册》第 0~3 步、需手动确认的读数（跌停家数、两融日变动、政策动作）、观察期规则。
+- 提醒类型 `kind="危机观察"`，`KIND_TAG["危机观察"] = "危机观察"`，`KIND_PRIORITY` 排在「转换预警」之后（原「鱼身走弱」提醒已停用；主题标签 `[投资助手·危机观察]`）。内容：触发读数、当前系统阶段 / 总分 / 建议份数（明确「只提醒、不改仓」）、《危机应急手册》第 0~3 步、需手动确认的读数（跌停家数、两融日变动、政策动作）、观察期规则。
 - 已知边界：数据源是沪深300 收盘日线（腾讯 / 新浪），不含跌停家数、两融日变动、微盘指数等；回测资产（`macro_history.json`）不包含该提醒，`events[].notice` 不会出现「危机观察」。
 
 ### 2.11 代码与文档索引
@@ -342,7 +349,8 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 |---|---|
 | `ui/macro/MacroRepository.kt` | 数据抓取、解析、备源、缓存 |
 | `ui/macro/MacroModels.kt` | 数据结构（`MacroSeries` / `AssetTrend` / `MacroData`） |
-| `ui/macro/MacroScore.kt` | 8 信号打分、五档、基准仓位、联动常量、鱼身观察期常量 |
+| `ui/macro/MacroScore.kt` | 8 信号打分、五档、基准仓位、联动常量、鱼身持有迟滞常量与判定（`BODY_HOLD_MIN_SCORE` / `nextBodyHolding`） |
+| `ui/macro/MacroBodyHoldStore.kt` | 鱼身持有状态本地持久化（SharedPreferences，与后端 `body_holding` 同步） |
 | `ui/macro/MacroBodyConfirm.kt` | 鱼身三要素（宽松启动 / 低点抬高 / 放量或趋势） |
 | `ui/macro/MacroCommodity.kt` | 大宗商品袖套（金 / 银 / 铜） |
 | `ui/macro/MacroScreen.kt` | 页面展示、联动后最终仓位合成 |
@@ -354,7 +362,7 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 | `app/src/main/assets/macro_history.json` | 严格回测导出数据（由 `backend/export_reliability.py` 生成） |
 | `backend/macro_alert.py` | 后端每日提醒（与 App 规则同步），并写 `backend/live_track.json` 实盘快照；危机观察提醒（只提醒不改仓，见 2.10） |
 | `backend/export_reliability.py` | 导出历史统计资产数据（严格回测 + 事件 + 可靠性统计） |
-| `docs/rule-variants-2019_2026.md`、`docs/rule-compare-2024_2026.md` 等 | 规则变体对比与回测记录 |
+| `docs/rule-variants-2019_2026.md`、`docs/rule-compare-2024_2026.md`、`docs/rule-variants-v4-hold.md` 等 | 规则变体对比与回测记录（V4-B 采纳依据） |
 
 ---
 
@@ -362,7 +370,7 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 
 - 摆动低点需要右侧 5 个交易日确认，低点识别天然滞后；「现价」是最后一根日 K 的收盘价（盘中会变）。
 - 宏观数据月度发布，存在发布时滞；第三方接口偶发缺失 / 字段变更（如 NBS 失业率需 Cookie）。
-- App 不保存历史快照，连续 3 日降档、确认切换、重复提醒等都由后端状态机承担；两套实现（Kotlin / Python）靠人工同步，存在漂移风险。
+- App 仅在本地保存鱼身持有状态（`MacroBodyHoldStore.kt`，SharedPreferences 单布尔值），阶段确认存档、窗口复述、重复提醒等仍由后端状态机承担；若多日未打开 App，本地持有状态可能滞后于后端（下次打开按当日条件推进会自行纠正）。两套实现（Kotlin / Python）靠人工同步，存在漂移风险。
 - 阈值和评分权重是人为设定的经验值，回测存在历史窗口选择偏差，不保证未来有效。
 
 ---
@@ -375,3 +383,4 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 | 2026-12-15 | 新增「历史统计 · 系统可靠性」页（仅沪深300）：严格回测（2019-10 起连续重演，纯价格收益、不计利息/股息/成本）、分阶段与调仓后可靠性统计、调仓事件明细；新增实盘跟踪（`backend/macro_alert.py` 写 `backend/live_track.json`，工作流提交，App 打开页面自动拉取并本地计算）。详见 2.9。 |
 | 2026-12-15 | 实盘数据拉取改为多源：jsDelivr CDN 镜像优先（国内可直连），`raw.githubusercontent.com` 兜底；工作流推送后调 purge 清 jsDelivr 缓存。 |
 | 2026-12-16 | 新增一、6《危机应急手册》与后端【危机观察】邮件（2.10，方案 A：只提醒、不改仓）：沪深300 单日 ≤ −4% 或 3 日累计 ≤ −7% 触发，同根日线只评估一次、7 天冷却复提醒、10 天无新触发自动结束；不改评分 / 阶段 / 建议份数，不进回测。 |
+| 2026-12-16 | 采纳 V4-B「鱼身持有迟滞」（依据 `docs/rule-variants-v4-hold.md` 的 B 方案）：进入鱼身后，三要素 3/3 或（总分 ≥ +2 且三要素 ≥ 2/3）继续持有鱼身，否则当日退出按分数回落；停用观察期 15/30 / 连续 3 日降档 / 鱼身走弱预警。同步 App `MacroScore.kt` / `MacroBodyHoldStore.kt` / `MacroScreen.kt`、后端 `macro_alert.py`（`body_holding` 状态、live_track `holding` 字段）、`backtest_sim.py`、`export_reliability.py` 并重新生成 `macro_history.json`。联动调整与仓位提升未采纳。 |

@@ -302,9 +302,17 @@ private fun CycleCard(data: MacroData) {
     if (us == null && cn == null) return
     val usConfirm = remember(data) { confirmBodyPhase(data, MacroRegion.US) }
     val cnConfirm = remember(data) { confirmBodyPhase(data, MacroRegion.CN) }
+    val context = LocalContext.current
+    // 鱼身持有迟滞（与后端 state.body_holding 同口径）：本地保存上一日持有状态
+    val usHolding = remember(data) {
+        resolveBodyHolding(context, MacroRegion.US, usConfirm, us?.totalScore ?: 0)
+    }
+    val cnHolding = remember(data) {
+        resolveBodyHolding(context, MacroRegion.CN, cnConfirm, cn?.totalScore ?: 0)
+    }
     // 跨市场联动（与后端 apply_cross_positions 同口径）：仅美国 -> 中国、仅建议仓位
-    val usStage = if (usConfirm?.allConfirmed == true) "鱼身" else us?.verdict
-    val cnStage = if (cnConfirm?.allConfirmed == true) "鱼身" else cn?.verdict
+    val usStage = if (usHolding) "鱼身" else us?.verdict
+    val cnStage = if (cnHolding) "鱼身" else cn?.verdict
     val cnBaseParts = cnStage?.let { suggestedPositionParts(it) }
     var cnParts = cnBaseParts
     var cnCrossNote: String? = null
@@ -338,9 +346,11 @@ private fun CycleCard(data: MacroData) {
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("周期定位 · 鱼头 / 鱼身 / 鱼尾", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            us?.let { ScoreBlock("美国（外部环境）", it, usConfirm, null, null, US_EXTERNAL_ADVICE) }
+            us?.let {
+                ScoreBlock("美国（外部环境）", it, usConfirm, usHolding, null, null, US_EXTERNAL_ADVICE)
+            }
             if (us != null && cn != null) HorizontalDivider()
-            cn?.let { ScoreBlock("中国", it, cnConfirm, cnParts, cnCrossNote) }
+            cn?.let { ScoreBlock("中国", it, cnConfirm, cnHolding, cnParts, cnCrossNote) }
         }
     }
 }
@@ -418,17 +428,17 @@ private fun ScoreBlock(
     name: String,
     score: RegionScore,
     bodyConfirm: BodyConfirm?,
+    bodyHolding: Boolean,
     positionParts: Int?,
     crossNote: String?,
     adviceOverride: String? = null
 ) {
     val bodyConfirmed = bodyConfirm?.allConfirmed == true
-    val effectiveStage = if (bodyConfirmed) "鱼身" else score.verdict
-    // 鱼身观察期：要素满足但缺 1 项（2/3），提示已确认鱼身后走弱时的降档动作
-    val bodyWeak = bodyConfirm != null && !bodyConfirm.allConfirmed &&
+    val holdingOnly = bodyHolding && !bodyConfirmed
+    val bodyTwoThird = bodyConfirm != null && !bodyConfirm.allConfirmed &&
         bodyConfirm.confirmedCount == bodyConfirm.totalCount - 1
     val color = when {
-        bodyConfirmed -> SecondaryOrange
+        bodyConfirmed || holdingOnly -> SecondaryOrange
         score.totalScore >= 1 -> BullRed
         score.totalScore <= -1 -> BearGreen
         else -> NeutralGray
@@ -439,15 +449,18 @@ private fun ScoreBlock(
             Spacer(Modifier.width(8.dp))
             Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
                 Text(
-                    text = if (bodyConfirmed) "鱼身 · 趋势确认"
-                    else "${score.verdict}  ${if (score.totalScore > 0) "+" else ""}${score.totalScore} 分",
+                    text = when {
+                        bodyConfirmed -> "鱼身 · 趋势确认"
+                        holdingOnly -> "鱼身 · 持有期"
+                        else -> "${score.verdict}  ${if (score.totalScore > 0) "+" else ""}${score.totalScore} 分"
+                    },
                     color = color,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }
-            if (bodyConfirmed) {
+            if (bodyConfirmed || holdingOnly) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     "${score.verdict} ${if (score.totalScore > 0) "+" else ""}${score.totalScore} 分",
@@ -461,6 +474,10 @@ private fun ScoreBlock(
                 adviceOverride != null -> adviceOverride
                 bodyConfirmed ->
                     "鱼身主升确认：三要素齐备，属于历史上最值得持有的阶段；后续紧盯量能与低点是否维持，任一要素走坏需重新评估"
+                holdingOnly ->
+                    "鱼身持有期：三要素 ${bodyConfirm?.confirmedCount}/${bodyConfirm?.totalCount}、" +
+                        "总分 ${if (score.totalScore > 0) "+" else ""}${score.totalScore}，" +
+                        "满足总分 ≥ +2 且三要素 ≥ 2/3，继续持有鱼身；不满足则按 8 信号分数回落对应阶段"
                 else -> score.advice
             },
             fontSize = 11.sp,
@@ -482,16 +499,25 @@ private fun ScoreBlock(
         crossNote?.let {
             Text(it, fontSize = 10.sp, lineHeight = 15.sp, color = NeutralGray)
         }
-        if (bodyWeak) {
+        if (holdingOnly) {
             Text(
-                "鱼身观察期：要素走弱前两日仅预警、仓位不动；连续 3 日不满足才一次性降档至 " +
-                    "$BODY_WEAK_POSITION_PARTS/30 份（5 成，可分 2~3 笔卖出）；要素修复则维持鱼身",
+                "鱼身持有期：三要素未齐备（${bodyConfirm?.confirmedCount}/${bodyConfirm?.totalCount}），" +
+                    "但已进入鱼身且总分 ≥ +2、三要素 ≥ 2/3，按规则继续持有鱼身（30/30）；" +
+                    "一旦总分跌破 +2 或三要素低于 2/3 即退出鱼身",
+                fontSize = 10.sp,
+                lineHeight = 15.sp,
+                color = SecondaryOrange
+            )
+        } else if (bodyTwoThird) {
+            Text(
+                "鱼身尚未确认：三要素满足 2/3，仍需三项齐备才能进入鱼身；" +
+                    "已进入鱼身后，总分 ≥ +2 且三要素 ≥ 2/3 可继续持有鱼身",
                 fontSize = 10.sp,
                 lineHeight = 15.sp,
                 color = SecondaryOrange
             )
         }
-        BodyConfirmSection(bodyConfirm, bodyConfirmed)
+        BodyConfirmSection(bodyConfirm, bodyConfirmed, holdingOnly)
         if (bodyConfirmed && score.totalScore <= -1) {
             val headwinds = score.checks.filter { it.triggered && it.score < 0 }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -513,7 +539,7 @@ private fun ScoreBlock(
                 }
                 Text(
                     "阶段与鱼身资格维持不变（仓位上限于 30/30；若受美国联动影响，实际建议持仓见下方说明）；" +
-                        "逆风期不宜追高，紧盯三要素，走坏则按观察期降档",
+                        "逆风期不宜追高，紧盯三要素，一旦总分跌破 +2 或三要素低于 2/3 即退出鱼身",
                     fontSize = 10.sp,
                     lineHeight = 15.sp,
                     color = BearGreen
@@ -559,7 +585,7 @@ private fun ScoreBlock(
 }
 
 @Composable
-private fun BodyConfirmSection(confirm: BodyConfirm?, allConfirmed: Boolean) {
+private fun BodyConfirmSection(confirm: BodyConfirm?, allConfirmed: Boolean, holdingOnly: Boolean) {
     if (confirm == null) {
         Text(
             "鱼身未确认 · 参考资产数据不足，暂时无法判定（刷新后重试）",
@@ -569,11 +595,16 @@ private fun BodyConfirmSection(confirm: BodyConfirm?, allConfirmed: Boolean) {
         return
     }
     Text(
-        if (allConfirmed) "鱼身已确认 · 参考 ${confirm.assetName}（${confirm.totalCount}/${confirm.totalCount}）"
-        else "鱼身未确认 · 满足 ${confirm.confirmedCount}/${confirm.totalCount} 项条件（参考 ${confirm.assetName}）",
+        when {
+            allConfirmed -> "鱼身已确认 · 参考 ${confirm.assetName}（${confirm.totalCount}/${confirm.totalCount}）"
+            holdingOnly -> "鱼身持有期 · 满足 ${confirm.confirmedCount}/${confirm.totalCount} 项条件" +
+                "（参考 ${confirm.assetName}），按持有迟滞继续留在鱼身"
+            else -> "鱼身未确认 · 满足 ${confirm.confirmedCount}/${confirm.totalCount} 项条件" +
+                "（参考 ${confirm.assetName}）"
+        },
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
-        color = if (allConfirmed) SecondaryOrange else MaterialTheme.colorScheme.onSurfaceVariant
+        color = if (allConfirmed || holdingOnly) SecondaryOrange else MaterialTheme.colorScheme.onSurfaceVariant
     )
     confirm.checks.forEach { c ->
         Row(verticalAlignment = Alignment.Top) {
@@ -605,7 +636,10 @@ private fun BodyConfirmSection(confirm: BodyConfirm?, allConfirmed: Boolean) {
     }
     if (!allConfirmed) {
         Text(
-            "三项条件同时满足才判定进入鱼身阶段",
+            if (holdingOnly)
+                "持有规则：总分 ≥ +2 且三要素 ≥ 2/3 继续持有鱼身；一旦不满足即按当日分数回落"
+            else
+                "三项条件同时满足才判定进入鱼身阶段；进入后总分 ≥ +2 且三要素 ≥ 2/3 可继续持有",
             fontSize = 10.sp,
             color = NeutralGray
         )

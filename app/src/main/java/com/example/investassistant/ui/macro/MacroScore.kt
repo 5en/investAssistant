@@ -236,14 +236,27 @@ fun suggestedPositionParts(stage: String): Int? = when (stage) {
 }
 
 /**
- * 鱼身观察期（已确认鱼身后三要素连续不满足）：
- * 前 2 日仅预警、仓位不动；连续 3 日不满足才一次性降档至 5 成（与后端 BODY_DROP_DAYS 同步）
+ * 鱼身持有迟滞（与后端 BODY_HOLD_MIN_SCORE 同步，2026-12-16 决策 V4-B）：
+ * 进入鱼身后，总分 ≥ +2 且三要素 ≥ 2/3 继续持有鱼身，否则退出并按 8 信号分数回落。
  */
-const val BODY_WEAK_POSITION_PARTS = 15
+const val BODY_HOLD_MIN_SCORE = 2
+
+/**
+ * 推进鱼身持有状态（与后端 compute_region 同步）：
+ * - 三要素 3/3 齐备 → 进入/维持鱼身；
+ * - 已持有鱼身且总分 ≥ +2、三要素 ≥ 2/3 → 继续持有；
+ * - 否则退出鱼身。
+ * @param prevHolding 上一交易日的鱼身持有状态（由本地持久化提供）
+ */
+fun nextBodyHolding(prevHolding: Boolean, totalCount: Int, confirmedCount: Int, score: Int): Boolean {
+    if (totalCount <= 0) return prevHolding
+    if (confirmedCount == totalCount) return true
+    return prevHolding && score >= BODY_HOLD_MIN_SCORE && confirmedCount >= totalCount - 1
+}
 
 // 跨市场联动（仅美国 -> 中国；只影响建议仓位，不改评分/阶段）：
 // 按美国档位分档：鱼身 +12、鱼头区域 +6、偏鱼头 0、中性 -6、偏鱼尾 -10、鱼尾风险区 -12；
-// 对中国所有阶段生效（含鱼身），鱼身观察期不叠加；
+// 对中国所有阶段生效（含鱼身）；
 // 2026-12-14 决策：取消“中国鱼头区域及以上时负向扣减减半”，负向扣减对全部中国阶段一致
 // （与后端 US_LINKAGE_HALF=False 同步，见 docs/rule-variants-2019_2026.md）；
 // 中美同处鱼头区域时美国进入 6 成共振档（18/30）；
