@@ -13,6 +13,8 @@ investAssistant 宏观周期转换提醒后端。
    建议份数按预警首日执行；鱼身走弱连续 3 天才一次性降档（前两日不动仓）。
    确认后 4 周窗口内第 2 周复述一次、到期确认窗口结束；
 4. 有值得通知的事件时通过 SMTP 发送邮件（QQ 邮箱授权码）。
+5. 危机观察：沪深300 单日 ≤ -4% 或 3 日累计 ≤ -7% 时发【危机观察】邮件，
+   只列读数与《危机应急手册》要点，不改评分 / 阶段 / 建议份数（2026-12-16 方案 A）。
 
 运行模式：
   python backend/macro_alert.py              # 生产：抓取 -> 计算 -> 发信 -> 写状态
@@ -122,6 +124,14 @@ COMMODITY_ENV_PARTS = {"强顺风": 9, "顺风": 6, "中性": 3, "逆风": 1}
 # 规则变体开关（生产默认开启；回测脚本可临时覆盖以做对比）
 US_LINKAGE_HALF = False  # 生产已关闭（2026-12-14 决策）；开关仅为历史变体回测保留
 VOLUME_RELAX = True  # 鱼身"放量上涨"允许用"60 日新高 + MA60 上行"替代
+
+# 危机观察（只提醒、不改仓；2026-12-16 方案 A）：
+# 沪深300 单日跌幅 ≤ CRISIS_DAY_DROP 或 3 个交易日累计跌幅 ≤ CRISIS_3D_DROP 时，
+# 发一封只列实际读数与《危机应急手册》要点的提醒邮件；不改评分 / 阶段 / 建议份数。
+CRISIS_DAY_DROP = -0.04  # 沪深300 单日涨跌 ≤ -4%
+CRISIS_3D_DROP = -0.07  # 近 3 个交易日累计涨跌 ≤ -7%
+CRISIS_REMIND_DAYS = 7  # 同一轮观察期内再次触发的最短复提醒间隔（自然日）
+CRISIS_RESET_DAYS = 10  # 距最近一次触发满 N 个自然日且无新触发 → 观察期自动结束
 
 
 # ============================================================
@@ -1711,9 +1721,149 @@ def periodic_report(state: dict, results: dict, history: list,
     )
 
 
+def crisis_metrics(assets: dict) -> dict | None:
+    """沪深300 危机读数：最新收盘、单日 / 3 日累计涨跌、成交量 vs 前 20 日均量。
+
+    资产数据不足（< 4 根）或最新收盘缺失返回 None。
+    """
+    points = ((assets.get("cn") or {}).get("points")) or []
+    if len(points) < 4:
+        return None
+    last = to_float(points[-1].get("close"))
+    prev = to_float(points[-2].get("close"))
+    base3 = to_float(points[-4].get("close"))
+    if last is None or prev is None or base3 is None or prev <= 0 or base3 <= 0:
+        return None
+    vol_ratio = None
+    if len(points) >= 21:
+        prev_vols = [to_float(p.get("volume")) for p in points[-21:-1]]
+        prev_vols = [v for v in prev_vols if v is not None and v > 0]
+        last_vol = to_float(points[-1].get("volume"))
+        if prev_vols and last_vol is not None:
+            avg = sum(prev_vols) / len(prev_vols)
+            if avg > 0:
+                vol_ratio = last_vol / avg
+    try:
+        data_date = datetime.fromtimestamp(int(points[-1]["time"]) / 1000, TZ).date()
+    except (KeyError, TypeError, ValueError, OSError):
+        return None
+    return {
+        "data_date": data_date,
+        "close": last,
+        "r1": last / prev - 1,
+        "r3": last / base3 - 1,
+        "vol_ratio": vol_ratio,
+    }
+
+
+def crisis_watch(state: dict, results: dict, assets: dict, alerts: list) -> None:
+    """危机观察提醒（只提醒、不改仓；2026-12-16 方案 A，只从 main() 调用）。
+
+    用沪深300 最新日线判断：单日涨跌 ≤ CRISIS_DAY_DROP 或 3 个交易日累计涨跌
+    ≤ CRISIS_3D_DROP 时，发一封【危机观察】邮件，列出实际读数、当前系统建议与
+    《危机应急手册》要点；不改评分 / 阶段 / 建议份数，也不写 history。
+
+    幂等与节奏：同一根日线只评估一次（last_checked_date，覆盖周末 / 双定时重跑）；
+    观察期内再次触发距上次提醒不足 CRISIS_REMIND_DAYS 天不发信；
+    距最近一次触发满 CRISIS_RESET_DAYS 天无新触发则自动结束观察期（不发解除邮件）。
+    """
+    cw = state.setdefault("crisis_watch", {})
+    metrics = crisis_metrics(assets)
+    if metrics is None:
+        print("[crisis] 沪深300 日线不足，跳过危机观察")
+        return
+    data_date: date = metrics["data_date"]
+    checked = cw.get("last_checked_date")
+    if checked and data_date <= date.fromisoformat(checked):
+        return
+    cw["last_checked_date"] = data_date.isoformat()
+
+    r1, r3 = metrics["r1"], metrics["r3"]
+    if r1 > CRISIS_DAY_DROP and r3 > CRISIS_3D_DROP:
+        if cw.get("active") and cw.get("last_trigger_date"):
+            days = (data_date - date.fromisoformat(cw["last_trigger_date"])).days
+            if days >= CRISIS_RESET_DAYS:
+                cw["active"] = False
+                cw["since"] = None
+                print(f"[crisis] 距最近一次触发已 {days} 天无新触发，观察期结束")
+        return
+
+    was_active = bool(cw.get("active"))
+    cw["active"] = True
+    cw["last_trigger_date"] = data_date.isoformat()
+    if not cw.get("since"):
+        cw["since"] = data_date.isoformat()
+
+    last_alert = cw.get("last_alert_date")
+    if last_alert and (data_date - date.fromisoformat(last_alert)).days < CRISIS_REMIND_DAYS:
+        print(f"[crisis] 触发（单日 {r1:+.2%} / 3日 {r3:+.2%}），距上次提醒不足 "
+              f"{CRISIS_REMIND_DAYS} 天，本轮不重复发信")
+        return
+    cw["last_alert_date"] = data_date.isoformat()
+
+    cn = results.get("cn") or {}
+    parts = effective_parts(cn) if cn else None
+    stage = cn.get("stage") or "未知"
+    score = cn.get("score")
+    score_txt = f"（总分 {score:+d}）" if isinstance(score, int) else ""
+    pos_txt = f"{parts}/{TOTAL_PARTS} 份" if parts is not None else "未知"
+    vol_txt = (f"成交量为前 20 日均量的 {metrics['vol_ratio']:.1f} 倍"
+               if metrics.get("vol_ratio") is not None else "成交量：量能数据不足")
+    triggers = []
+    if r1 <= CRISIS_DAY_DROP:
+        triggers.append(f"单日 {r1:+.2%}")
+    if r3 <= CRISIS_3D_DROP:
+        triggers.append(f"3 日累计 {r3:+.2%}")
+    trigger_txt = "、".join(triggers)
+    round_txt = (f"本轮观察期自 {cw['since']} 开始，本次是再次触发复提醒"
+                 if was_active else f"本轮观察期自 {cw['since']} 开始，本次为首日提醒")
+
+    lines = [
+        f"触发读数（沪深300，{data_date.isoformat()} 收盘）：收盘 {metrics['close']:.2f}，"
+        f"{trigger_txt}；{vol_txt}。",
+        f"只提醒、不改仓：系统评分、阶段与建议份数均未变化，当前仍为{stage}{score_txt}，"
+        f"建议 {pos_txt}（联动与观察期规则照旧执行）。",
+        "",
+        "《危机应急手册》四步（详见 docs/macro-methodology.md）：",
+        "第 0 步 判类型（三问）：",
+        "  ① 是不是被迫卖（杠杆强平 / 基金赎回 / 质押爆仓）？",
+        "  ② 是一次性外部冲击，还是会持续的政策 / 基本面冲击？",
+        "  ③ 政策端有没有开始动作（汇金、监管表态、平准基金）？",
+        "第 1 步 减多少：",
+        "  · 当前 ≤ 9/30（3 成及以下）：不动，等第 3 步回补信号；",
+        "  · 当前 12~18/30（4~6 成）：确认是流动性危机 → 降到 ≤ 9/30；",
+        "  · 当前 24~30/30（8 成~满仓）：首日先降到 ≤ 15/30；强平链继续扩散再降到 ≤ 9/30。",
+        "第 2 步 怎么卖：",
+        "  · 先卖流动性差 / 受强平链波及的（小微盘、高融资占比、高波动题材），宽基 ETF 最后卖；",
+        "  · 早盘集合竞价或开盘半小时分 2~3 笔，别在跌停板排队卖；",
+        "  · 不用杠杆、不借钱补仓。",
+        "第 3 步 何时回补（四条满足两条）：",
+        "  · 国家级救市动作（汇金 / 平准基金 / 监管表态）；",
+        "  · 跌停家数自峰值明显回落；",
+        "  · 大盘 5 个交易日不创新低；",
+        "  · 系统阶段回到鱼头区域以上，或重新确认鱼身。回补节奏：每次约 1/3，分三次。",
+        "",
+        "需要手动确认的读数（后端取不到）：跌停家数、两融余额日变动"
+        "（App 宏观页有「融资余额」数据卡）、汇金 / 监管表态等政策动作。",
+        f"建议：先按第 0 步判断类型，再对照第 1 步看当前 {pos_txt} 对应的档位；"
+        "系统本身不改仓，要不要动、动多少由你决定。",
+        f"观察期：{round_txt}；期间再次触发每 {CRISIS_REMIND_DAYS} 天最多复提醒一次，"
+        f"距最近一次触发满 {CRISIS_RESET_DAYS} 天无新触发自动结束，不另发解除邮件。",
+    ]
+    add_alert(
+        alerts, "system",
+        short=f"危机观察：沪深300 {trigger_txt}",
+        kind="危机观察",
+        headline=f"沪深300 {data_date.isoformat()} 收盘 {trigger_txt}（只提醒、不改仓）",
+        lines=lines,
+    )
+    print(f"[crisis] 触发危机观察：{trigger_txt}，已加入本次提醒")
+
+
 KIND_TAG = {
     "转换确认": "周期转换确认",
     "转换预警": "周期转换预警",
+    "危机观察": "危机观察",
     "监控启动": "监控启动",
     "窗口复述": "窗口复述",
     "窗口结束": "转换窗口结束",
@@ -1724,7 +1874,7 @@ KIND_TAG = {
     "定期报告": "定期报告",
 }
 # 一封邮件含多类提醒时，取优先级最高的类型作为主题标签
-KIND_PRIORITY = ("转换确认", "转换预警", "鱼身走弱", "数据异常", "强信号",
+KIND_PRIORITY = ("转换确认", "转换预警", "危机观察", "鱼身走弱", "数据异常", "强信号",
                  "鱼身预警", "窗口结束", "窗口复述", "定期报告", "监控启动")
 
 
@@ -1952,6 +2102,9 @@ def main() -> int:
     if not any(k in results for k in ("cn", "us")):
         print("[error] 中美评分均无法计算，视为本次运行失败", file=sys.stderr)
         return 1
+
+    # 危机观察（只提醒、不改仓）：只从 main() 调用，回测脚本不经过
+    crisis_watch(state, results, assets, alerts)
 
     history = history[-300:]
     state["version"] = 1
