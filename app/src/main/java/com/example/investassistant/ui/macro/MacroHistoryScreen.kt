@@ -16,15 +16,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,13 +55,13 @@ private val HOrange = Color(0xFFFB8C00)
 private const val EVENT_PREVIEW_COUNT = 12
 
 /**
- * 历史统计 · 系统可靠性：
+ * 历史统计 · 系统可靠性（主界面「投资」Tab 内容）：
  * 上半部 = 严格回测（assets/macro_history.json，现行规则 2019-10 起连续重演）；
  * 下半部 = 实盘跟踪（每次打开自动拉取 backend/live_track.json，失败显示本地缓存）。
  * 口径：策略日收益 = 前一日建议份数/30 × 沪深300 当日涨跌，不含利息、股息、成本。
  */
 @Composable
-fun MacroHistoryScreen(onBack: () -> Unit) {
+fun MacroHistoryScreen() {
     val context = LocalContext.current
     val repo = remember { MacroHistoryRepository(context) }
     var loaded by remember { mutableStateOf(false) }
@@ -91,16 +87,9 @@ fun MacroHistoryScreen(onBack: () -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
             Column(Modifier.weight(1f)) {
                 Text("历史统计 · 系统可靠性", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("按建议仓位操作的模拟收益 + 实盘跟踪 · 沪深300 · 30 份制", fontSize = 10.sp, color = HNeutralGray)

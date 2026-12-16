@@ -42,9 +42,9 @@
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- 宏观历史统计页（严格回测 + 实盘跟踪） -->
+        <!-- 投资记录次级页（记录投资 / 历史记录 / 统计分析），从设置页进入 -->
         <activity
-            android:name=".ui.activity.MacroHistoryActivity"
+            android:name=".ui.activity.InvestmentActivity"
             android:exported="false"
             android:screenOrientation="portrait" />
 

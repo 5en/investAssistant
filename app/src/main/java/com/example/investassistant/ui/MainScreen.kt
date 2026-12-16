@@ -27,9 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.investassistant.ui.compose.InvestmentMainScreen
 import com.example.investassistant.ui.compose.memo.MemoScreen
 import com.example.investassistant.ui.compose.memo.SettingsScreen
+import com.example.investassistant.ui.macro.MacroHistoryScreen
 import com.example.investassistant.ui.macro.MacroScreen
 import com.example.investassistant.ui.memo.MemoViewModel
 import com.example.investassistant.ui.theme.BrandGreen
@@ -45,7 +45,8 @@ private val mainTabs = listOf(
 
 /**
  * 应用根界面：底部四个功能 Tab
- * 0 = 备忘（默认），1 = 投资（原有功能），2 = 宏观周期，3 = 设置
+ * 0 = 备忘（默认），1 = 投资（历史统计 · 系统可靠性），2 = 宏观周期，3 = 设置
+ * 原「投资」记录功能已移至设置页入口（InvestmentActivity 次级页）。
  *
  * @param openReviewRequest 通知点击等外部入口请求打开复习流程
  * @param openMemoRequest 通知点击等外部入口请求切到备忘页（每月情境检查）
@@ -110,7 +111,7 @@ fun MainScreen(
                     openReview = requestReview,
                     onOpenReviewConsumed = { requestReview = false }
                 )
-                1 -> InvestmentMainScreen(navigationCallback = {}, showBackButton = false)
+                1 -> MacroHistoryScreen()
                 2 -> MacroScreen()
                 3 -> SettingsScreen(viewModel = memoViewModel)
             }

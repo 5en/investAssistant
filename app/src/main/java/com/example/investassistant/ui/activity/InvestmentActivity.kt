@@ -7,13 +7,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
-import com.example.investassistant.ui.macro.MacroHistoryScreen
+import com.example.investassistant.ui.compose.InvestmentMainScreen
 
 /**
- * 历史统计页（独立 Activity）：严格回测 + 实盘跟踪，仅沪深300。
- * 从宏观周期页底部入口进入。
+ * 投资记录次级页面（记录投资 / 历史记录 / 统计分析），从设置页入口进入。
  */
-class MacroHistoryActivity : ComponentActivity() {
+class InvestmentActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -22,7 +21,7 @@ class MacroHistoryActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    MacroHistoryScreen(onBack = { finish() })
+                    InvestmentMainScreen(navigationCallback = { finish() }, showBackButton = true)
                 }
             }
         }

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.example.investassistant.ui.activity.InvestmentActivity
 import com.example.investassistant.ui.memo.MemoViewModel
 import com.example.investassistant.ui.memo.data.Tag
 import com.example.investassistant.ui.memo.notif.DailyAlarm
@@ -217,9 +218,22 @@ fun SettingsScreen(viewModel: MemoViewModel) {
                 .padding(top = 16.dp)
         ) {
             Text("设置", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("提醒、标签与数据备份", fontSize = 12.sp, color = Color.Gray)
+            Text("投资入口、提醒、标签与数据备份", fontSize = 12.sp, color = Color.Gray)
         }
         Spacer(Modifier.height(16.dp))
+
+        // ===== 投资 =====
+        SettingsSection("投资") {
+            SettingsRow(
+                title = "投资记录",
+                subtitle = "记录投资决策、历史记录与统计分析",
+                onClick = {
+                    context.startActivity(Intent(context, InvestmentActivity::class.java))
+                }
+            ) {
+                Text("进入 ›", fontSize = 13.sp, color = BrandGreen)
+            }
+        }
 
         // ===== 提醒 =====
         SettingsSection("提醒") {

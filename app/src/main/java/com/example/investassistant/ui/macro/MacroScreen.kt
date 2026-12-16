@@ -1,8 +1,8 @@
 package com.example.investassistant.ui.macro
 
-import android.content.Intent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,7 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.investassistant.ui.activity.MacroHistoryActivity
 import com.example.investassistant.ui.theme.BrandGreen
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -90,7 +89,6 @@ fun MacroScreen(viewModel: MacroViewModel = viewModel()) {
         System.currentTimeMillis() - days * DAY_MS
     }
     val data = state.data
-    val context = LocalContext.current
 
     Column(
         modifier = Modifier
@@ -167,46 +165,6 @@ fun MacroScreen(viewModel: MacroViewModel = viewModel()) {
                 }
                 item { Disclaimer() }
             }
-            // 历史统计入口（不依赖当次数据是否加载成功）
-            item {
-                HistoryEntryCard {
-                    context.startActivity(Intent(context, MacroHistoryActivity::class.java))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HistoryEntryCard(onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("历史统计 · 系统可靠性", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "按建议仓位操作的模拟收益、分阶段表现与调仓记录 + 定时任务实盘跟踪（仅沪深300）",
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = NeutralGray
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "查看 ›",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.primary
-            )
         }
     }
 }

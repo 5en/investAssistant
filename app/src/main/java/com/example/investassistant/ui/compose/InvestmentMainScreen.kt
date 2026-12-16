@@ -40,8 +40,8 @@ fun InvestmentMainScreen(navigationCallback: () -> Unit, showBackButton: Boolean
         topBar = {
             InvestmentTopBar({ navigationCallback() }, showBackIcon = showBackButton) // 顶部导航栏
         },
-        // 状态栏由内层 TopBar 处理；底部导航栏由外层 Scaffold 负责，避免重复消费 inset
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
+        // 状态栏由内层 TopBar 处理；独立 Activity 无外层 Scaffold，底部系统导航栏 inset 由本层处理
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Bottom)
     ) { innerPadding ->
         // 核心修改：用Column垂直布局包裹Tab栏和页面内容
         // Column占满全屏，先显示Tab栏，再显示页面内容
