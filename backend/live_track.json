@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T01:02:58+08:00",
+  "updatedAt": "2026-12-17T05:24:11+08:00",
   "records": [
     {
       "date": "2026-12-15",
@@ -14,6 +14,14 @@
       "parts": 3,
       "stage": "鱼头区域",
       "close": 3991.33,
+      "score": 2,
+      "observed": false
+    },
+    {
+      "date": "2026-12-17",
+      "parts": 3,
+      "stage": "鱼头区域",
+      "close": 3995.2,
       "score": 2,
       "observed": false
     }
