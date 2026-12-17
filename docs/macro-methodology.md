@@ -302,29 +302,34 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 
 ### 2.9 历史统计页（严格回测 + 实盘跟踪）
 
-入口：主界面底部「统计」Tab 直接展示 `ui/macro/MacroHistoryScreen.kt`（原「投资记录」功能移至「设置」页「投资记录」入口 → 独立竖屏 `ui/activity/InvestmentActivity.kt` 次级页）。只做沪深300 / A 股袖套。
+入口：主界面底部「统计」Tab 直接展示 `ui/macro/MacroHistoryScreen.kt`（原「投资记录」功能移至「设置」页「投资记录」入口 → 独立竖屏 `ui/activity/InvestmentActivity.kt` 次级页）。页顶可统一切换买入指数：沪深300 / 中证500 / 中证1000 / 科创100（上方回测统计与下方实盘跟踪一起切换；**仅换买入指数**，策略信号、阶段与建议份数仍按沪深300 + 宏观规则计算）。
 
 **2.9.1 回测口径（`backend/export_reliability.py` → `app/src/main/assets/macro_history.json`）**
 
-- 复用 `backend/backtest_sim.py` 的 `simulate(start, end)`，**一次连续重演** `START = 2019-10-01` → 运行当日（导出时间 2026-12-16，2634 个快照日）；规则口径固定为生产 V4-B：`BODY_HOLD_MIN_SCORE=2`（鱼身持有迟滞）、`US_LINKAGE_HALF=False`、`VOLUME_RELAX=True`。所有规则产出直接调用生产函数，无未来数据。
-- 快照 `meta["daily"]`：`{date, cn:{stage, score, parts, body_holding, body_all_confirmed, observed, close, fed_rate}}`（`observed` 为旧字段占位，恒为 false；`body_holding` 表示处于鱼身持有期，`body_all_confirmed` 表示三要素 3/3 齐备），`close` 为当日 07:43 前已知的最近收盘（通常是前一交易日收盘）。
-- 收益公式（**不含现金利息、股息、交易成本、滑点**）：相邻快照 `idxRet = close[i]/close[i-1] − 1`，`stratRet = parts[i-1]/30 × idxRet`，净值逐日复利（起点 1.0）。benchmark 为沪深300 价格收益。
-- 汇总 `overall` / 三窗口 `windows`（2019-10~2020-12、2021-01~2023-12、2024-01~至今）/ 逐年 `yearly`：策略收益、指数收益、超额、年化（按 252 交易日或快照日折算）、策略/指数最大回撤、平均仓位份数、调仓次数、空仓占比、天数。
+- 复用 `backend/backtest_sim.py` 的 `simulate(start, end)`，**一次连续重演** `START = 2019-10-01` → 运行当日（导出时间 2026-12-17，2635 个快照日）；规则口径固定为生产 V4-B：`BODY_HOLD_MIN_SCORE=2`（鱼身持有迟滞）、`US_LINKAGE_HALF=False`、`VOLUME_RELAX=True`。所有规则产出直接调用生产函数，无未来数据。
+- 四个买入指数：沪深300（`hs300`）、中证500（`zz500`）、中证1000（`zz1000`）、科创100（`kc100`）。四指数共用同一条建议份数序列，只把各自指数的日涨跌套到 `parts/30` 仓位上，不按指数重算信号。
+- 指数日线：腾讯前复权日线（2000 根，`sh000300` / `sh000905` / `sh000852` / `sh000698`），东财日线兜底；不足 150 根或缺失则跳过该指数并告警。科创100 于 2023-08-07 发布，**严格从 2023-08-08 起算**（不使用东财 2019 年起的倒推回填数据）；中证500 / 中证1000 与沪深300 同自 2019-10 起。
+- 快照 `meta["daily"]`：`{date, cn:{stage, score, parts, body_holding, body_all_confirmed, observed, close, fed_rate}}`（`observed` 为旧字段占位，恒为 false；`body_holding` 表示处于鱼身持有期，`body_all_confirmed` 表示三要素 3/3 齐备），`close` 为当日 07:43 前已知的最近收盘（通常是前一交易日收盘）。导出时各指数按「当日 00:00 之前最新的该指数收盘」取严格可见价格（`visible_closes`，二分查找），缺失前值向后填充。
+- 收益公式（**不含现金利息、股息、交易成本、滑点**）：相邻快照 `idxRet = close[i]/close[i-1] − 1`，`stratRet = parts[i-1]/30 × idxRet`，净值逐日复利（起点 1.0）。benchmark 为所选指数价格收益。
+- 输出结构：`{generatedAt, ruleVersion, start, end, days, indices:[{code, name, start, end, days, overall, windows, yearly, daily, events, reliability}]}`，每个指数独立计算：
+  - `overall` / 三窗口 `windows`（2019-10~2020-12、2021-01~2023-12、2024-01~至今；指数起点较晚时按实际起点裁剪并改标签，如科创100 为 `2023-08 ~ 2023-12`、`2024-01 ~ 至今`，起点前窗口跳过）/ 逐年 `yearly`：策略收益、指数收益、超额、年化（按 252 交易日或快照日折算）、策略/指数最大回撤、平均仓位份数、调仓次数、空仓占比、天数。
   > 与 `docs/rule-variants-2019_2026.md` 的窗口数字口径不同：那边含现金计息且分段独立重演，本页是连续复利 + 纯价格收益；本页现行 V4-B 数字与 `docs/rule-variants-v4-hold.md` 的 B 方案（纯价格收益、连续重演）一致。
-- `events`：建议份数变化的逐条明细 `{d, from, to, dir, stage, idx20, idx60, notice}`；`dir` 为 add / cut，`idx20/60` 为事件日快照收盘起 20 / 60 个交易日后的指数涨跌，`notice` 为当日邮件类型（剔除「定期报告 / 窗口复述 / 窗口结束 / 监控启动」）。
-- `reliability`：
-  - `stageForward`：六个阶段（鱼头区域 / 偏鱼头 / 中性 / 偏鱼尾 / 鱼尾风险区 / 鱼身）快照后 20 / 60 日指数平均涨跌与 60 日胜率、天数；
-  - `bodyConfirms`：鱼身确认事件汇总（`n`、指数与策略的 20 / 60 日平均收益与胜率）及逐条 `events`；
-  - `changeForward`：加仓 / 减仓后 20 / 60 日指数平均涨跌与胜率。
-- `daily`：`{d, nav, bench, parts, stage}` 逐日序列，供净值与仓位图。重新导出：`python backend/export_reliability.py --out app/src/main/assets/macro_history.json`（默认输出到该路径，`--end` 可指定结束日）。
+  - `events`：建议份数变化的逐条明细 `{d, from, to, dir, stage, idx20, idx60, notice}`；`dir` 为 add / cut，`idx20/60` 为事件日快照收盘起 20 / 60 个交易日后的所选指数涨跌，`notice` 为当日邮件类型（剔除「定期报告 / 窗口复述 / 窗口结束 / 监控启动」）；指数起点处若相对前一快照份数有变化也记一条边界事件。
+  - `reliability`：
+    - `stageForward`：六个阶段（鱼头区域 / 偏鱼头 / 中性 / 偏鱼尾 / 鱼尾风险区 / 鱼身）快照后 20 / 60 日所选指数平均涨跌与 60 日胜率、天数；
+    - `bodyConfirms`：鱼身确认事件汇总（`n`、所选指数与策略的 20 / 60 日平均收益与胜率）及逐条 `events`；
+    - `changeForward`：加仓 / 减仓后 20 / 60 日所选指数平均涨跌与胜率。
+  - `daily`：`{d, nav, bench, parts, stage}` 逐日序列，供净值与仓位图（`bench` 为所选指数净值）。
+- 现行导出（截至 2026-12-17）：沪深300 策略 +61.4% / 指数 +4.7%、最大回撤 −10.8% / −45.6%；中证500 +103.2% / +32.8%、−14.5% / −41.8%；中证1000 +109.9% / +18.4%、−16.4% / −46.7%；科创100（2023-08-08 起，1228 个快照）+100.1% / +28.6%、−14.2% / −49.5%。小盘指数弹性更大、回撤也更深。重新导出：`python backend/export_reliability.py --out app/src/main/assets/macro_history.json`（默认输出到该路径，`--end` 可指定结束日）。
 
 **2.9.2 实盘跟踪（`backend/live_track.json`）**
 
-- 写入：`backend/macro_alert.py` 的 `update_live_track(results, assets, today)` 在每次正常运行时（非 dry-run）调用，记录 `{date, parts(联动后最终份数 effective_parts), stage, close(当日可得沪深300最新收盘), score, holding(是否鱼身持有期)}`；同一天重跑覆盖当日记录，按日期排序。缺中国结果或收盘时跳过并打日志。旧字段 `observed` 仅兼容历史记录。
+- 写入：`backend/macro_alert.py` 的 `update_live_track(results, assets, today)` 在每次正常运行时（非 dry-run）调用，记录 `{date, parts(联动后最终份数 effective_parts), stage, close(严格可见的沪深300最新收盘), closes{hs300, zz500, zz1000, kc100}, score, holding(是否鱼身持有期)}`；`close` 取「当日 00:00 之前」最新收盘（`visible_asset_close`，避免晚间 / 延迟运行把当日收盘当成次日可见数据），`closes` 四指数同理取严格可见收盘（沪深300 复用已有日线，其余走腾讯 640 根前复权日线、东财兜底；单个指数取不到则省略并打日志）。同一天重跑覆盖当日记录，按日期排序。缺中国结果或收盘时跳过并打日志。旧字段 `observed` 仅兼容历史记录。
+- 历史回填（2026-12-17）：为 2026-12-15 / 12-16 两条记录补 `closes` 四指数收盘；其中 12-15 原 `close=3991.33` 是延迟运行抓到的当日收盘（非严格可见），已更正为严格前收 3998.25。
 - 提交：`.github/workflows/macro-alert.yml` 的提交步骤同时 `git add backend/live_track.json`，随状态文件一起入库（仓库为公有）。
 - 读取：`ui/macro/MacroHistoryRepository.kt` 的 `loadLive()` 每次打开页面按顺序尝试多个数据源（`HttpURLConnection`，6s 连接 / 8s 读取，加时间戳防缓存），任一成功即止：① jsDelivr 镜像 `https://cdn.jsdelivr.net/gh/5en/investAssistant@master/backend/live_track.json`（国内可直连）；② `https://fastly.jsdelivr.net/gh/...`（备用节点）；③ GitHub 原始地址 `raw.githubusercontent.com`（国内常不可达，兜底）。成功解析后写本地缓存 `filesDir/macro_live_cache.json`，全部失败则回退缓存并提示「实盘数据更新失败，显示上次缓存」。
   - jsDelivr 对 `@master` 分支文件有缓存（最长约 12 小时）：`.github/workflows/macro-alert.yml` 在提交推送后调用 `https://purge.jsdelivr.net/gh/5en/investAssistant@master/backend/live_track.json` 主动清缓存，保证 App 能立刻读到新快照。
-- 计算：客户端 `computeLive()` 按与回测相同的相邻快照公式（`prev.parts/30 × close[i]/close[i-1]−1`）复利出实盘净值，汇总累计策略 / 指数收益、超额、最大回撤、平均仓位、调仓次数（按份数变化计）与最新建议。记录 < 2 条时只显示最新快照，不显示收益。
+- 计算：客户端 `computeLive()` 对 `closes` 中每个指数分别按与回测相同的相邻快照公式（`prev.parts/30 × close[i]/close[i-1]−1`）复利出实盘净值，生成 `indices[code]`（逐日序列 + 累计策略 / 指数收益、超额、最大回撤、平均仓位、调仓次数、首末日期）；无 `closes` 的旧记录仅沪深300 回退旧字段 `close`，其余指数跳过该条。记录 < 2 条时只显示最新快照，不显示收益。页面顶部指数切换同时作用于实盘区。
 - 自更新链路：定时任务跑 → 写 `live_track.json` → 工作流提交到 master → App 打开页面时拉取，无需发新版。前提是定时任务正常触发（GHA schedule 目前存在未触发问题，见项目备忘）。
 
 ### 2.10 危机观察提醒（只提醒、不改仓）
@@ -358,14 +363,14 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 | `ui/macro/MacroCommodity.kt` | 大宗商品袖套（金 / 银 / 铜） |
 | `ui/macro/MacroScreen.kt` | 页面展示、联动后最终仓位合成 |
 | `ui/macro/MacroInfo.kt` | 页面内指标 / 信号说明文案 |
-| `ui/macro/MacroHistoryModels.kt` | 历史统计 / 实盘跟踪 JSON 数据模型 |
-| `ui/macro/MacroHistoryRepository.kt` | 读取回测资产、拉取并计算实盘跟踪（含本地缓存） |
-| `ui/macro/MacroHistoryScreen.kt` | 历史统计页 UI（总览、曲线、分窗口 / 逐年、可靠性、调仓明细、实盘区），嵌在主界面「统计」Tab |
+| `ui/macro/MacroHistoryModels.kt` | 历史统计 / 实盘跟踪 JSON 数据模型（多指数 `IndexBacktest` / `LiveIndexSeries`） |
+| `ui/macro/MacroHistoryRepository.kt` | 读取回测资产、拉取并计算实盘跟踪（按四指数分别复利，含本地缓存） |
+| `ui/macro/MacroHistoryScreen.kt` | 历史统计页 UI（页顶四指数统一切换、总览、曲线、分窗口 / 逐年、可靠性、调仓明细、实盘区），嵌在主界面「统计」Tab |
 | `ui/MainScreen.kt` | 底部四 Tab 根界面；「统计」Tab = 历史统计页 |
 | `ui/activity/InvestmentActivity.kt` | 原投资记录功能次级页入口（竖屏），从设置页「投资记录」进入 |
-| `app/src/main/assets/macro_history.json` | 严格回测导出数据（由 `backend/export_reliability.py` 生成） |
-| `backend/macro_alert.py` | 后端每日提醒（与 App 规则同步），并写 `backend/live_track.json` 实盘快照；危机观察提醒（只提醒不改仓，见 2.10） |
-| `backend/export_reliability.py` | 导出历史统计资产数据（严格回测 + 事件 + 可靠性统计） |
+| `app/src/main/assets/macro_history.json` | 严格回测导出数据（四指数，由 `backend/export_reliability.py` 生成） |
+| `backend/macro_alert.py` | 后端每日提醒（与 App 规则同步），并写 `backend/live_track.json` 实盘快照（含四指数收盘 `closes`）；危机观察提醒（只提醒不改仓，见 2.10） |
+| `backend/export_reliability.py` | 导出历史统计资产数据（四指数严格回测 + 事件 + 可靠性统计） |
 | `docs/rule-variants-2019_2026.md`、`docs/rule-compare-2024_2026.md`、`docs/rule-variants-v4-hold.md` 等 | 规则变体对比与回测记录（V4-B 采纳依据） |
 
 ---
@@ -376,6 +381,7 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 - 宏观数据月度发布，存在发布时滞；第三方接口偶发缺失 / 字段变更（如 NBS 失业率需 Cookie）。
 - App 仅在本地保存鱼身持有状态（`MacroBodyHoldStore.kt`，SharedPreferences 单布尔值），阶段确认存档、窗口复述、重复提醒等仍由后端状态机承担；若多日未打开 App，本地持有状态可能滞后于后端（下次打开按当日条件推进会自行纠正）。两套实现（Kotlin / Python）靠人工同步，存在漂移风险。
 - 阈值和评分权重是人为设定的经验值，回测存在历史窗口选择偏差，不保证未来有效。
+- 四指数对比只反映「买入指数不同」，策略信号与建议份数仍按沪深300 + 宏观规则统一计算，未按各指数单独调参；科创100 样本自 2023-08 起、历史短且波动更大，结论需谨慎；指数日线来自第三方前复权接口，与官方点位可能有差异。
 
 ---
 
@@ -391,3 +397,4 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 | 2026-12-16 | 页面入口调整：「历史统计 · 系统可靠性」移入主界面「投资」Tab 直接展示（移除宏观页底部入口与独立 `MacroHistoryActivity`）；原「投资」记录功能（记录投资 / 历史记录 / 统计分析）移至设置页「投资记录」入口，点击进入竖屏次级页 `InvestmentActivity`。 |
 | 2026-12-16 | 主界面第二个 Tab 名称由「投资」改为「统计」（内容仍为历史统计 · 系统可靠性）。 |
 | 2026-12-16 | 【危机观察】邮件接入自动读数：东财跌停池当日跌停家数（观察期内每日记录并追踪本轮峰值，取不到显示失败提示）、东财 `RPTA_RZRQ_LSHJ` 两融余额及日变动/融资净买入（通常滞后一个交易日）；失败降级提示手动确认；同步 6《危机应急手册》与 2.10；跌停池仅支持近期、无法长回放，文档已注明。 |
+| 2026-12-17 | 历史统计支持四指数切换（沪深300 / 中证500 / 中证1000 / 科创100）：页顶 `FlowRow` 统一切换，上方回测统计与下方实盘跟踪一起切换；口径为「仅换买入指数」——8 信号、阶段与建议份数仍按沪深300 + 宏观规则计算，只套用所选指数日涨跌（纯价格收益、连续复利、不计利息/成本）。`macro_history.json` 改为多指数结构（每指数独立 overall / windows / yearly / daily / events / reliability）；中证500 / 中证1000 自 2019-10 起，科创100 因 2023-08-07 发布严格自 2023-08-08 起（不用东财倒推数据），起点较晚的窗口按实际起点裁剪。`live_track.json` 每条记录新增 `closes` 四指数收盘（并回填 12-15 / 12-16 两条，12-15 `close` 由误取的当日收盘 3991.33 更正为严格前收 3998.25）；`update_live_track` 改用严格可见收盘（当日 00:00 前），App 实盘区按指数分别复利。同步 App `MacroHistoryModels.kt` / `MacroHistoryRepository.kt` / `MacroHistoryScreen.kt`、后端 `macro_alert.py` / `export_reliability.py` 并重新导出资产。 |

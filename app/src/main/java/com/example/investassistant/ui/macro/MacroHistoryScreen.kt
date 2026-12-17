@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,10 +57,12 @@ private val HOrange = Color(0xFFFB8C00)
 private const val EVENT_PREVIEW_COUNT = 12
 
 /**
- * 历史统计 · 系统可靠性（主界面「投资」Tab 内容）：
- * 上半部 = 严格回测（assets/macro_history.json，现行规则 2019-10 起连续重演）；
+ * 历史统计 · 系统可靠性（主界面「统计」Tab 内容）：
+ * 上半部 = 严格回测（assets/macro_history.json，现行规则 2019-10 起连续重演，四指数各一套净值）；
  * 下半部 = 实盘跟踪（每次打开自动拉取 backend/live_track.json，失败显示本地缓存）。
- * 口径：策略日收益 = 前一日建议份数/30 × 沪深300 当日涨跌，不含利息、股息、成本。
+ * 页顶指数切换（沪深300 / 中证500 / 中证1000 / 科创100）同时作用于回测与实盘：
+ * 策略信号/阶段/建议份数仍按沪深300 + 宏观规则计算，只切换买入指数；
+ * 口径：策略日收益 = 前一日建议份数/30 × 所选指数当日涨跌，不含利息、股息、成本。
  */
 @Composable
 fun MacroHistoryScreen() {
@@ -67,6 +71,7 @@ fun MacroHistoryScreen() {
     var loaded by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf<ReliabilityData?>(null) }
     var live by remember { mutableStateOf<LiveTrackState?>(null) }
+    var indexIdx by rememberSaveable { mutableIntStateOf(0) }
     var windowIdx by rememberSaveable { mutableIntStateOf(0) }
     var eventsExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -77,6 +82,9 @@ fun MacroHistoryScreen() {
     LaunchedEffect(Unit) {
         live = repo.loadLive()
     }
+
+    val indices = data?.indices.orEmpty()
+    val safeIndexIdx = if (indices.isEmpty()) 0 else indexIdx.coerceIn(0, indices.size - 1)
 
     Column(
         modifier = Modifier
@@ -92,8 +100,22 @@ fun MacroHistoryScreen() {
         ) {
             Column(Modifier.weight(1f)) {
                 Text("历史统计 · 系统可靠性", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("按建议仓位操作的模拟收益 + 实盘跟踪 · 沪深300 · 30 份制", fontSize = 10.sp, color = HNeutralGray)
+                Text("按建议仓位操作的模拟收益 + 实盘跟踪 · 四指数可切换 · 30 份制", fontSize = 10.sp, color = HNeutralGray)
             }
+        }
+        if (loaded && indices.isNotEmpty()) {
+            IndexChips(
+                indices = indices,
+                selectedIdx = safeIndexIdx,
+                onSelect = {
+                    if (it != safeIndexIdx) {
+                        indexIdx = it
+                        windowIdx = 0
+                        eventsExpanded = false
+                    }
+                },
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+            )
         }
         when {
             !loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -105,13 +127,39 @@ fun MacroHistoryScreen() {
                     fontSize = 12.sp, lineHeight = 18.sp, color = HNeutralGray
                 )
             }
+            indices.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text("历史统计数据为空（indices 缺失）。请重新运行 backend/export_reliability.py。", fontSize = 12.sp, color = HNeutralGray)
+            }
             else -> HistoryContent(
                 data = data!!,
+                index = indices[safeIndexIdx],
                 live = live,
                 windowIdx = windowIdx,
                 onSelectWindow = { windowIdx = it },
                 eventsExpanded = eventsExpanded,
                 onToggleEvents = { eventsExpanded = !eventsExpanded }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IndexChips(
+    indices: List<IndexBacktest>,
+    selectedIdx: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        indices.forEachIndexed { i, idx ->
+            FilterChip(
+                selected = i == selectedIdx,
+                onClick = { onSelect(i) },
+                label = { Text(idx.name, fontSize = 11.sp) }
             )
         }
     }
@@ -125,23 +173,25 @@ private fun historyCardColors() = CardDefaults.cardColors(
 @Composable
 private fun HistoryContent(
     data: ReliabilityData,
+    index: IndexBacktest,
     live: LiveTrackState?,
     windowIdx: Int,
     onSelectWindow: (Int) -> Unit,
     eventsExpanded: Boolean,
     onToggleEvents: () -> Unit
 ) {
-    val daily = data.daily.orEmpty()
-    val windows = data.windows.orEmpty()
+    val benchName = index.name
+    val daily = index.daily.orEmpty()
+    val windows = index.windows.orEmpty()
     val selectedWindow = windows.getOrNull(windowIdx - 1)
-    val summary = selectedWindow?.summary ?: data.overall
+    val summary = selectedWindow?.summary ?: index.overall
     val slice = remember(windowIdx, daily) {
         if (selectedWindow == null) daily
         else daily.filter {
             it.d >= (selectedWindow.start ?: "") && it.d <= (selectedWindow.end ?: "9999-12-31")
         }
     }
-    val events = data.events.orEmpty()
+    val events = index.events.orEmpty()
     val visibleEvents = if (eventsExpanded) events else events.take(EVENT_PREVIEW_COUNT)
 
     LazyColumn(
@@ -151,7 +201,8 @@ private fun HistoryContent(
     ) {
         item {
             Text(
-                "严格回测（现行规则 V3b）按每日建议份数持有沪深300 的模拟结果，加上定时任务上线以来的实盘跟踪。口径见页末。",
+                "严格回测按每日建议份数买入${benchName} 的模拟结果，加上定时任务上线以来的实盘跟踪。" +
+                    "策略信号、阶段与建议份数仍按沪深300 + 宏观规则计算，只切换买入指数；口径见页末。",
                 fontSize = 10.sp, lineHeight = 15.sp, color = HNeutralGray
             )
         }
@@ -159,28 +210,29 @@ private fun HistoryContent(
         item {
             OverviewCard(
                 summary,
-                "总览 · " + (if (selectedWindow == null) "全期" else selectedWindow.label ?: "")
+                "总览 · " + (if (selectedWindow == null) "全期" else selectedWindow.label ?: ""),
+                benchName
             )
         }
         item {
             Card(colors = historyCardColors()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("净值曲线（起点 = 100）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    EquityChart(slice, Modifier.fillMaxWidth().height(190.dp))
+                    EquityChart(slice, benchName, Modifier.fillMaxWidth().height(190.dp))
                 }
             }
         }
         item {
             Card(colors = historyCardColors()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("仓位曲线（建议份数 / 30）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("仓位曲线（建议份数 / 30，四指数共用）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     PartsChart(slice, Modifier.fillMaxWidth().height(110.dp))
                 }
             }
         }
-        item { WindowsTable(windows, data.overall) }
-        item { YearlyTable(data.yearly.orEmpty()) }
-        item { ReliabilityCard(data.reliability) }
+        item { WindowsTable(windows, index.overall, benchName) }
+        item { YearlyTable(index.yearly.orEmpty(), benchName) }
+        item { ReliabilityCard(index.reliability, benchName) }
 
         item { SectionTitle("调仓事件明细（${events.size} 条）") }
         if (events.isEmpty()) {
@@ -198,10 +250,10 @@ private fun HistoryContent(
             }
         }
 
-        item { FootnoteCard(data) }
+        item { FootnoteCard(data, index) }
         item { HorizontalDivider(Modifier.padding(vertical = 2.dp)) }
-        item { SectionTitle("实盘跟踪（定时任务上线以来）") }
-        item { LiveTrackCard(live) }
+        item { SectionTitle("实盘跟踪（定时任务上线以来）· ${benchName}") }
+        item { LiveTrackCard(live, index) }
     }
 }
 
@@ -283,14 +335,14 @@ private fun DataRow(
 // ============ 总览 ============
 
 @Composable
-private fun OverviewCard(summary: ReliabilitySummary?, title: String) {
+private fun OverviewCard(summary: ReliabilitySummary?, title: String, benchName: String) {
     if (summary == null) return
     Card(colors = historyCardColors()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MetricCell("策略收益", pctSigned(summary.stratRet), signColor(summary.stratRet), Modifier.weight(1f))
-                MetricCell("沪深300", pctSigned(summary.idxRet), signColor(summary.idxRet), Modifier.weight(1f))
+                MetricCell(benchName, pctSigned(summary.idxRet), signColor(summary.idxRet), Modifier.weight(1f))
                 MetricCell("超额", pctSigned(summary.excess), signColor(summary.excess), Modifier.weight(1f))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -308,7 +360,7 @@ private fun OverviewCard(summary: ReliabilitySummary?, title: String) {
 }
 
 @Composable
-private fun EquityChart(points: List<HistoryDailyPoint>, modifier: Modifier = Modifier) {
+private fun EquityChart(points: List<HistoryDailyPoint>, benchName: String, modifier: Modifier = Modifier) {
     val times = remember(points) { dayMillisMap(points) }
     val strat = remember(points) {
         points.map { MacroPoint(times[it.d] ?: 0L, it.d, it.nav.toFloat()) }
@@ -322,7 +374,7 @@ private fun EquityChart(points: List<HistoryDailyPoint>, modifier: Modifier = Mo
         modifier = modifier,
         decimals = 1,
         normalizeStart = true,
-        legend = listOf("策略" to HBullRed, "沪深300" to HNeutralGray)
+        legend = listOf("策略" to HBullRed, benchName to HNeutralGray)
     )
 }
 
@@ -344,13 +396,13 @@ private fun PartsChart(points: List<HistoryDailyPoint>, modifier: Modifier = Mod
 // ============ 分窗口 / 年度 ============
 
 @Composable
-private fun WindowsTable(windows: List<ReliabilityWindow>, overall: ReliabilitySummary?) {
+private fun WindowsTable(windows: List<ReliabilityWindow>, overall: ReliabilitySummary?, benchName: String) {
     Card(colors = historyCardColors()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("分窗口对比（策略 vs 沪深300）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text("分窗口对比（策略 vs $benchName）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(2.dp))
             val w = listOf(1.7f, 1f, 1f, 1f, 1f)
-            DataRow(listOf("窗口", "策略", "沪深300", "策略回撤", "指数回撤"), w, header = true)
+            DataRow(listOf("窗口", "策略", benchName, "策略回撤", "指数回撤"), w, header = true)
             HorizontalDivider()
             val onSurface = MaterialTheme.colorScheme.onSurface
             windows.forEach { win ->
@@ -381,14 +433,14 @@ private fun WindowsTable(windows: List<ReliabilityWindow>, overall: ReliabilityS
 }
 
 @Composable
-private fun YearlyTable(yearly: List<YearlyReturn>) {
+private fun YearlyTable(yearly: List<YearlyReturn>, benchName: String) {
     if (yearly.isEmpty()) return
     Card(colors = historyCardColors()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("年度收益", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(2.dp))
             val w = listOf(0.8f, 1f, 1f, 1f)
-            DataRow(listOf("年份", "策略", "沪深300", "超额"), w, header = true)
+            DataRow(listOf("年份", "策略", benchName, "超额"), w, header = true)
             HorizontalDivider()
             val onSurface = MaterialTheme.colorScheme.onSurface
             yearly.forEach { y ->
@@ -406,14 +458,14 @@ private fun YearlyTable(yearly: List<YearlyReturn>) {
 // ============ 可靠性统计 ============
 
 @Composable
-private fun ReliabilityCard(stats: ReliabilityStats?) {
+private fun ReliabilityCard(stats: ReliabilityStats?, benchName: String) {
     if (stats == null) return
     Card(colors = historyCardColors()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("可靠性统计（历史样本重叠，仅供观察，不代表未来）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             val onSurface = MaterialTheme.colorScheme.onSurface
 
-            Text("① 各阶段快照后 · 沪深300 表现", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = HOrange)
+            Text("① 各阶段快照后 · $benchName 表现", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = HOrange)
             val w1 = listOf(1.3f, 0.8f, 1f, 1f, 1f)
             DataRow(listOf("阶段", "天数", "20日均值", "60日均值", "60日胜率"), w1, header = true)
             stats.stageForward.orEmpty().forEach { sf ->
@@ -428,7 +480,7 @@ private fun ReliabilityCard(stats: ReliabilityStats?) {
             }
 
             Spacer(Modifier.height(6.dp))
-            Text("② 鱼身确认后 · 指数 / 策略表现", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = HOrange)
+            Text("② 鱼身确认后 · $benchName / 策略表现", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = HOrange)
             val bc = stats.bodyConfirms
             if (bc == null || bc.n == 0) {
                 Text("样本期间未出现鱼身确认", fontSize = 10.sp, color = HNeutralGray)
@@ -461,7 +513,7 @@ private fun ReliabilityCard(stats: ReliabilityStats?) {
             }
 
             Spacer(Modifier.height(6.dp))
-            Text("③ 调仓后 · 沪深300 表现", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = HOrange)
+            Text("③ 调仓后 · $benchName 表现", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = HOrange)
             val w3 = listOf(0.8f, 0.8f, 1f, 1f, 1f)
             DataRow(listOf("方向", "次数", "20日均值", "60日均值", "20日胜率"), w3, header = true)
             stats.changeForward.orEmpty().forEach { cf ->
@@ -511,18 +563,22 @@ private fun EventRow(ev: ChangeEvent) {
 // ============ 口径脚注 ============
 
 @Composable
-private fun FootnoteCard(data: ReliabilityData) {
+private fun FootnoteCard(data: ReliabilityData, index: IndexBacktest) {
     Card(colors = historyCardColors()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("口径与风险提示", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            listOf(
-                "回测规则：${data.ruleVersion ?: "现行规则"}，${data.start ?: "—"} 起逐日重演，只用当日 07:43 前已公布的数据（无未来数据）。",
-                "策略日收益 = 前一日建议份数 / 30 × 沪深300 当日涨跌；不含现金利息、股息、交易成本与滑点。",
-                "“按邮件操作”= 每天按当日建议份数把 30 份调到目标仓位（3 份 ≈ 1 成）；基准为沪深300 价格指数。",
-                "调仓事件 = 建议份数发生变化的日期；事件后 20/60 日涨跌从该日快照收盘起算。",
-                "历史回测不代表未来收益；阈值与权重为经验设定，数据来自公开免费接口。",
-                "生成于 ${data.generatedAt ?: "—"}，数据截至 ${data.end ?: "—"}。"
-            ).forEach { line ->
+            val lines = buildList {
+                add("回测规则：${data.ruleVersion ?: "现行规则"}，${index.start ?: "—"} 起逐日重演，只用当日 07:43 前已公布的数据（无未来数据）。")
+                if (!index.start.isNullOrBlank() && index.start != data.start) {
+                    add("${index.name} 指数发布较晚，严格回测从其可用起点 ${index.start} 起（不使用发布前倒推数据）；分窗口按实际起点切分。")
+                }
+                add("策略信号、阶段与建议份数仍按沪深300 + 宏观规则计算；策略日收益 = 前一日建议份数 / 30 × ${index.name} 当日涨跌；不含现金利息、股息、交易成本与滑点。")
+                add("“按邮件操作”= 每天按当日建议份数把 30 份调到目标仓位（3 份 ≈ 1 成）；基准为${index.name} 价格指数。")
+                add("调仓事件 = 建议份数发生变化的日期；事件后 20/60 日涨跌（按${index.name}）从该日快照收盘起算。")
+                add("历史回测不代表未来收益；阈值与权重为经验设定，数据来自公开免费接口。")
+                add("生成于 ${data.generatedAt ?: "—"}，数据截至 ${data.end ?: "—"}。")
+            }
+            lines.forEach { line ->
                 Text("· $line", fontSize = 9.sp, lineHeight = 14.sp, color = HNeutralGray)
             }
         }
@@ -532,7 +588,8 @@ private fun FootnoteCard(data: ReliabilityData) {
 // ============ 实盘跟踪 ============
 
 @Composable
-private fun LiveTrackCard(live: LiveTrackState?) {
+private fun LiveTrackCard(live: LiveTrackState?, index: IndexBacktest) {
+    val benchName = index.name
     if (live == null) {
         Card(colors = historyCardColors()) {
             Row(
@@ -555,21 +612,28 @@ private fun LiveTrackCard(live: LiveTrackState?) {
                     fontSize = 11.sp, lineHeight = 16.sp, color = HNeutralGray
                 )
             } else {
-                val hasReturn = live.daily.size >= 2
+                val series = live.indices[index.code]
+                val daily = series?.daily.orEmpty()
+                val hasReturn = daily.size >= 2
                 if (hasReturn) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCell("累计策略收益", pctSigned(live.stratRet), signColor(live.stratRet), Modifier.weight(1f))
-                        MetricCell("沪深300", pctSigned(live.idxRet), signColor(live.idxRet), Modifier.weight(1f))
-                        MetricCell("超额", pctSigned(live.excess), signColor(live.excess), Modifier.weight(1f))
+                        MetricCell("累计策略收益", pctSigned(series?.stratRet), signColor(series?.stratRet), Modifier.weight(1f))
+                        MetricCell(benchName, pctSigned(series?.idxRet), signColor(series?.idxRet), Modifier.weight(1f))
+                        MetricCell("超额", pctSigned(series?.excess), signColor(series?.excess), Modifier.weight(1f))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCell("策略最大回撤", pctPlain(live.stratMdd), signColor(live.stratMdd), Modifier.weight(1f))
-                        MetricCell("平均仓位", "${num1(live.avgParts)}/30", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
-                        MetricCell("调仓次数", live.changes.toString(), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                        MetricCell("策略最大回撤", pctPlain(series?.stratMdd), signColor(series?.stratMdd), Modifier.weight(1f))
+                        MetricCell("平均仓位", "${num1(series?.avgParts)}/30", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                        MetricCell("调仓次数", series?.changes?.toString() ?: "—", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
                     }
+                } else if (series == null) {
+                    Text(
+                        "所选指数 $benchName 暂无实盘收盘记录（旧记录未包含该指数收盘，或当日抓取失败）；至少需要两个交易日记录才能计算收益。",
+                        fontSize = 11.sp, lineHeight = 16.sp, color = HNeutralGray
+                    )
                 } else {
                     Text(
-                        "已记录 ${live.records.size} 条快照（${live.firstDate ?: "—"}），至少需要两个交易日记录才能计算收益。",
+                        "已记录 ${series.daily.size} 条${benchName}快照（${series.firstDate ?: "—"}），至少需要两个交易日记录才能计算收益。",
                         fontSize = 11.sp, color = HNeutralGray
                     )
                 }
@@ -579,10 +643,10 @@ private fun LiveTrackCard(live: LiveTrackState?) {
                     fontSize = 11.sp, fontWeight = FontWeight.Medium
                 )
                 if (hasReturn) {
-                    EquityChart(live.daily, Modifier.fillMaxWidth().height(170.dp))
+                    EquityChart(daily, benchName, Modifier.fillMaxWidth().height(170.dp))
                 }
                 Text(
-                    "记录 ${live.firstDate ?: "—"} ~ ${live.lastDate ?: "—"} · ${live.records.size} 条" +
+                    "记录 ${series?.firstDate ?: live.firstDate ?: "—"} ~ ${series?.lastDate ?: live.lastDate ?: "—"} · ${live.records.size} 条" +
                         " · 更新于 ${live.updatedAt ?: "—"}",
                     fontSize = 9.sp, color = HNeutralGray
                 )
@@ -591,8 +655,8 @@ private fun LiveTrackCard(live: LiveTrackState?) {
                 live.error?.let { Text(it, fontSize = 9.sp, color = MaterialTheme.colorScheme.error) }
             }
             Text(
-                "实盘口径与回测相同：前一日建议份数/30 × 沪深300 当日涨跌，不含利息、股息、成本。" +
-                    "数据由定时任务每日写入 backend/live_track.json，每次打开本页自动拉取最新（失败时显示本地缓存）。",
+                "实盘口径与回测相同：前一日建议份数/30 × ${benchName} 当日涨跌，不含利息、股息、成本。" +
+                    "数据由定时任务每日写入 backend/live_track.json（含四指数收盘），每次打开本页自动拉取最新（失败时显示本地缓存）。",
                 fontSize = 9.sp, lineHeight = 14.sp, color = HNeutralGray
             )
         }

@@ -54,6 +54,13 @@ BASE_DIR = Path(__file__).resolve().parent
 STATE_PATH = BASE_DIR / "state.json"
 HISTORY_PATH = BASE_DIR / "history.json"
 LIVE_TRACK_PATH = BASE_DIR / "live_track.json"  # 实盘跟踪逐日快照（App 历史统计页展示）
+# 实盘跟踪页可切换的四个指数（信号/建议份数仍只看中国宏观 + 沪深300，只切换买入指数）
+LIVE_INDEXES = (
+    ("hs300", "沪深300", "sh000300", "1.000300"),
+    ("zz500", "中证500", "sh000905", "1.000905"),
+    ("zz1000", "中证1000", "sh000852", "1.000852"),
+    ("kc100", "科创100", "sh000698", "1.000698"),
+)
 
 DATACENTER = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 EM_DTPOOL = "https://push2ex.eastmoney.com/getTopicDTPool"
@@ -2049,11 +2056,39 @@ def save_json(path: Path, data) -> None:
         f.write("\n")
 
 
+def visible_asset_close(points: list[dict], day: date) -> float | None:
+    """严格时点：决策日 07:43 只能看到此前（< 当日 0 点）的最新收盘。"""
+    cut = int(datetime(day.year, day.month, day.day, tzinfo=TZ).timestamp() * 1000)
+    for p in reversed(points or []):
+        if p.get("time", 0) < cut and p.get("close"):
+            return float(p["close"])
+    return None
+
+
+def fetch_live_closes(assets: dict, today: date) -> dict[str, float]:
+    """四个指数在决策日 07:43 可见的收盘（hs300 复用已拉取的日线，其余补拉腾讯/东财）。"""
+    out: dict[str, float] = {}
+    for code, name, tx, secid in LIVE_INDEXES:
+        if code == "hs300":
+            pts = ((assets.get("cn") or {}).get("points")) or []
+        else:
+            pts = fetch_tencent_kline(f"{TENCENT_KLINE}?param={tx},day,,,640,qfq", tx)
+            if not pts:
+                pts = fetch_em_kline(secid)
+        c = visible_asset_close(pts or [], today)
+        if c is not None:
+            out[code] = round(c, 2)
+        else:
+            print(f"[live] {name} 收盘获取失败，本日该指数不写入", file=sys.stderr)
+    return out
+
+
 def update_live_track(results: dict, assets: dict, today: date) -> None:
     """实盘跟踪快照（供 App「历史统计」实盘跟踪区展示，独立于回测）。
 
     每个运行日写一条：date=决策日、parts=当日建议份数（含联动）、
-    stage=当日阶段、close=决策时可用的沪深300最新收盘（即上一交易日收盘）、
+    stage=当日阶段、close=决策时可用的沪深300最新收盘（严格取决策日前一交易日收盘）、
+    closes=四个指数（hs300/zz500/zz1000/kc100）同一时点的可见收盘，
     holding=是否处于鱼身持有期（三要素未齐备但按迟滞规则继续持有）。
     App 端按相邻快照计算：区间指数涨跌 = close[i]/close[i-1] − 1，
     区间策略收益 = 前一条快照的 parts/30 × 区间指数涨跌（不含利息/股息/成本）。
@@ -2062,10 +2097,12 @@ def update_live_track(results: dict, assets: dict, today: date) -> None:
     cn = results.get("cn") or {}
     parts = effective_parts(cn)
     points = ((assets.get("cn") or {}).get("points")) or []
-    close = points[-1].get("close") if points else None
+    close = visible_asset_close(points, today)
     if parts is None or not cn.get("stage") or close is None:
         print("[live] 中国结果或沪深300收盘缺失，跳过实盘快照", file=sys.stderr)
         return
+    closes = fetch_live_closes(assets, today)
+    closes.setdefault("hs300", round(float(close), 2))
     data = load_json(LIVE_TRACK_PATH, {"updatedAt": None, "records": []})
     records = [r for r in (data.get("records") or []) if r.get("date") != today.isoformat()]
     records.append({
@@ -2073,6 +2110,7 @@ def update_live_track(results: dict, assets: dict, today: date) -> None:
         "parts": int(parts),
         "stage": cn.get("stage"),
         "close": round(float(close), 2),
+        "closes": closes,
         "score": cn.get("score"),
         "holding": bool(cn.get("body_holding")),
     })
@@ -2081,7 +2119,8 @@ def update_live_track(results: dict, assets: dict, today: date) -> None:
         "updatedAt": datetime.now(TZ).isoformat(timespec="seconds"),
         "records": records,
     })
-    print(f"[live] 实盘快照 {today.isoformat()}：{cn.get('stage')} {parts}/30 份，收盘基准 {close}")
+    print(f"[live] 实盘快照 {today.isoformat()}：{cn.get('stage')} {parts}/30 份，"
+          f"沪深300基准 {close}，四指数收盘 {closes}")
 
 
 def run_test_email() -> int:

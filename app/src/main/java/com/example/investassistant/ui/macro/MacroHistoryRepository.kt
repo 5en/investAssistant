@@ -10,16 +10,19 @@ import java.net.URL
 
 /**
  * 「历史统计 · 系统可靠性」数据源：
- * 1) 严格回测：读取打包在 assets/macro_history.json 的离线数据（由 backend/export_reliability.py 生成）；
+ * 1) 严格回测：读取打包在 assets/macro_history.json 的离线数据（由 backend/export_reliability.py 生成，
+ *    含沪深300 / 中证500 / 中证1000 / 科创100 四套净值，信号与建议份数共用）；
  * 2) 实盘跟踪：每次打开页面联网拉取 backend/live_track.json（jsDelivr 镜像优先、GitHub 原始地址兜底，
  *    由定时任务每日写入），无需 token；失败时退回本地上次成功缓存。实盘收益在 App 端按与回测相同的口径计算：
- *    区间策略收益 = 前一条快照的 parts/30 × 区间沪深300涨跌（close[i]/close[i-1] − 1），
+ *    区间策略收益 = 前一条快照的 parts/30 × 所选指数区间涨跌（close[i]/close[i-1] − 1），
  *    不含利息、股息、交易成本。
  */
 class MacroHistoryRepository(private val context: Context) {
 
     companion object {
         private const val ASSET_NAME = "macro_history.json"
+        // 实盘跟踪可切换的指数 code（与后端 LIVE_INDEXES / 导出脚本 INDEX_CONFIG 一致）
+        private val INDEX_CODES = listOf("hs300", "zz500", "zz1000", "kc100")
         // 实盘快照数据源，按网络可达性排序依次尝试：
         // 1) jsDelivr CDN 镜像（国内可直连；@master 有缓存，工作流推送后会调 purge 清缓存）
         // 2) jsDelivr Fastly 节点（备用 CDN）
@@ -92,29 +95,26 @@ class MacroHistoryRepository(private val context: Context) {
         }
     }
 
-    /** 由实盘快照计算逐日净值与汇总指标（与导出脚本/回测同口径，不含利息/股息/成本） */
-    private fun computeLive(file: LiveTrackFile, fromCache: Boolean, error: String?): LiveTrackState {
-        val recs = file.records.orEmpty()
-            .filter { !it.date.isNullOrBlank() && it.close != null && it.close > 0.0 }
-            .associateBy { it.date!! }
-            .values.sortedBy { it.date!! }
-        if (recs.isEmpty()) {
-            return LiveTrackState(error = error, fromCache = fromCache, updatedAt = file.updatedAt)
+    /** 由实盘快照计算单指数逐日净值与汇总指标（与导出脚本/回测同口径，不含利息/股息/成本） */
+    private fun buildIndexSeries(recs: List<LiveRecord>, code: String): LiveIndexSeries? {
+        val rows = recs.mapNotNull { r ->
+            val c = r.closes?.get(code) ?: if (code == "hs300") r.close else null
+            if (c != null && c > 0.0) r to c else null
         }
-        val daily = ArrayList<HistoryDailyPoint>(recs.size)
+        if (rows.isEmpty()) return null
+        val daily = ArrayList<HistoryDailyPoint>(rows.size)
         var nav = 1.0
         var bench = 1.0
         var peakS = 1.0
         var mddS = 0.0
         var peakB = 1.0
         var mddB = 0.0
-        for (i in recs.indices) {
-            val cur = recs[i]
+        for (i in rows.indices) {
+            val (cur, close) = rows[i]
             if (i > 0) {
-                val prev = recs[i - 1]
-                val idxRet = cur.close!! / prev.close!! - 1.0
-                val stratRet = prev.parts / 30.0 * idxRet
-                nav *= 1.0 + stratRet
+                val (prev, prevClose) = rows[i - 1]
+                val idxRet = close / prevClose - 1.0
+                nav *= 1.0 + prev.parts / 30.0 * idxRet
                 bench *= 1.0 + idxRet
             }
             peakS = maxOf(peakS, nav)
@@ -129,15 +129,10 @@ class MacroHistoryRepository(private val context: Context) {
                 stage = cur.stage ?: ""
             )
         }
-        val n = recs.size
+        val n = rows.size
         val hasReturn = n >= 2
-        val parts = recs.map { it.parts }
-        val last = recs.last()
-        return LiveTrackState(
-            error = error,
-            fromCache = fromCache,
-            updatedAt = file.updatedAt,
-            records = recs,
+        val parts = rows.map { it.first.parts }
+        return LiveIndexSeries(
             daily = daily,
             stratRet = if (hasReturn) nav - 1.0 else null,
             idxRet = if (hasReturn) bench - 1.0 else null,
@@ -146,6 +141,30 @@ class MacroHistoryRepository(private val context: Context) {
             idxMdd = if (hasReturn) mddB else null,
             avgParts = parts.average(),
             changes = (1 until n).count { parts[it] != parts[it - 1] },
+            firstDate = rows.first().first.date,
+            lastDate = rows.last().first.date
+        )
+    }
+
+    /** 由实盘快照计算四个指数各自的逐日净值与汇总指标（共用同一套建议份数） */
+    private fun computeLive(file: LiveTrackFile, fromCache: Boolean, error: String?): LiveTrackState {
+        val recs = file.records.orEmpty()
+            .filter { !it.date.isNullOrBlank() }
+            .associateBy { it.date!! }
+            .values.sortedBy { it.date!! }
+        if (recs.isEmpty()) {
+            return LiveTrackState(error = error, fromCache = fromCache, updatedAt = file.updatedAt)
+        }
+        val byIndex = INDEX_CODES.mapNotNull { code ->
+            buildIndexSeries(recs, code)?.let { code to it }
+        }.toMap()
+        val last = recs.last()
+        return LiveTrackState(
+            error = error,
+            fromCache = fromCache,
+            updatedAt = file.updatedAt,
+            records = recs,
+            indices = byIndex,
             firstDate = recs.first().date,
             lastDate = last.date,
             latestParts = last.parts,
