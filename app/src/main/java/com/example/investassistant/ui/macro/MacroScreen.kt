@@ -331,8 +331,8 @@ private fun CommodityCard(data: MacroData) {
                 InfoDot("大宗商品袖套", commoditySleeveInfo())
             }
             Text(
-                "与 A 股袖套分开核算；单品种上限 $COMMODITY_CAP_PARTS 份，" +
-                    "环境基准：强顺风 8~10 / 顺风 5~7 / 中性 2~4 / 逆风 0~2",
+                "与 A 股袖套分开核算；单品种上限 $COMMODITY_CAP_PARTS 份。环境参考：强顺风 8~10 / 顺风 5~7 / 中性 2~4 / 逆风 0~2。" +
+                    "回测未过可靠性门槛，以下份数仅为环境参考、不是建议仓位",
                 fontSize = 10.sp,
                 color = NeutralGray
             )
@@ -357,7 +357,7 @@ private fun CommodityCard(data: MacroData) {
                         }
                         Spacer(Modifier.weight(1f))
                         Text(
-                            "建议 ${advice.parts}/$COMMODITY_SLEEVE_PARTS 份",
+                            "环境参考 ${advice.parts}/$COMMODITY_SLEEVE_PARTS 份",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = color
@@ -372,7 +372,7 @@ private fun CommodityCard(data: MacroData) {
                 }
             }
             Text(
-                "袖套合计 ${advices.sumOf { it.parts }}/$COMMODITY_SLEEVE_PARTS 份，" +
+                "袖套合计 ${advices.sumOf { it.parts }}/$COMMODITY_SLEEVE_PARTS 份（环境参考，非建议仓位），" +
                     "金银铜各自独立上限、不影响 A 股仓位",
                 fontSize = 10.sp,
                 color = NeutralGray

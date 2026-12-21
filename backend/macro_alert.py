@@ -129,6 +129,8 @@ DUAL_HEAD_POSITION = 18
 BODY_NEAR_POSITION = 24
 
 # 大宗商品：独立 30 份袖套，单品种上限 10 份（金/银/铜互不挤占 A 股 30 份）
+# 2026-12-21 严格回放（docs/commodity-sleeve-backtest.md）：V1 未过可靠性门槛（金/银正超额但回撤更深，
+# 铜无超额）；份数仅作「环境参考」、不是建议仓位，规则未改。
 COMMODITY_CAP = 10
 COMMODITY_SLEEVE = 30
 COMMODITY_ENV_PARTS = {"强顺风": 9, "顺风": 6, "中性": 3, "逆风": 1}
@@ -1620,10 +1622,11 @@ def periodic_report(state: dict, results: dict, history: list,
     comms = results.get("commodities") or []
     if comms:
         lines.append("")
-        lines.append(f"■ 大宗商品（独立 {COMMODITY_SLEEVE} 份袖套，单品种上限 {COMMODITY_CAP} 份）")
+        lines.append(f"■ 大宗商品（独立 {COMMODITY_SLEEVE} 份袖套，单品种上限 {COMMODITY_CAP} 份；"
+                     "回测未过可靠性门槛，份数为环境参考、不是建议仓位）")
         for c in comms:
             lines.append(f"  {c['name']}：{c['env']}（{c['score']:+d} 分）· "
-                         f"建议 {c['parts']}/{COMMODITY_CAP} 份；理由：{'；'.join(c['reasons'])}")
+                         f"环境参考 {c['parts']}/{COMMODITY_CAP} 份；理由：{'；'.join(c['reasons'])}")
         lines.append("  美股：建议长期持有，本策略不适用美股择时（美国档位仅作外部环境输入）。")
 
     names = {"cn": "中国", "us": "美国"}
@@ -1980,7 +1983,7 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
         lines.append("· 当前阶段：" + "；".join(s.replace("：", " ", 1) for s in snapshot))
     comms = results.get("commodities") or []
     if comms:
-        lines.append("· 大宗商品：" + "；".join(
+        lines.append("· 大宗商品（环境参考，非建议仓位）：" + "；".join(
             f"{c['name']} {c['env']} {c['parts']}/{COMMODITY_CAP} 份" for c in comms))
     # 跨市场联动只在发生实际调整时提示（美国 -> 中国）
     for key, _ in REGIONS:

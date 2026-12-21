@@ -482,13 +482,26 @@ def verify_strict(raw: dict, publish: dict, assets: dict,
         cases.append(("标普500 2024-01-02 只到 2023-12-29 收盘",
                       bool(us_asset) and last_ts_day(us_asset[-1]["time"]) == date(2023, 12, 29)))
 
-    # ---- 与窗口无关的通用自检：利率按生效日可见 ----
-    fed_before = visible_series(raw, date(2022, 3, 16), publish).get("us_fed_rate") or []
-    fed_after = visible_series(raw, date(2022, 3, 17), publish).get("us_fed_rate") or []
-    cases.append(("2022-03 加息 03-16 07:43 未生效（上限仍 0.25）",
-                  bool(fed_before) and abs(fed_before[-1][1] - 0.25) < 1e-6))
-    cases.append(("2022-03 加息 03-17 07:43 已生效（上限 0.50）",
-                  bool(fed_after) and abs(fed_after[-1][1] - 0.50) < 1e-6))
+    # ---- 与窗口无关的通用自检：利率可见性（按实际数据源） ----
+    if publish.get("us_fed_rate"):
+        # 东财 FOMC 决议行兜底：PUBLISH_DATE 门控，生效日次日 07:43 才可见（保守）
+        fed_before = visible_series(raw, date(2022, 3, 16), publish).get("us_fed_rate") or []
+        fed_mid = visible_series(raw, date(2022, 3, 17), publish).get("us_fed_rate") or []
+        fed_after = visible_series(raw, date(2022, 3, 18), publish).get("us_fed_rate") or []
+        cases.append(("2022-03 加息 03-16 07:43 未生效（上限仍 0.25）",
+                      bool(fed_before) and abs(fed_before[-1][1] - 0.25) < 1e-6))
+        cases.append(("2022-03 加息 03-17 07:43 仍未可见（东财兜底保守，上限仍 0.25）",
+                      bool(fed_mid) and abs(fed_mid[-1][1] - 0.25) < 1e-6))
+        cases.append(("2022-03 加息 03-18 07:43 已生效（上限 0.50）",
+                      bool(fed_after) and abs(fed_after[-1][1] - 0.50) < 1e-6))
+    else:
+        # FRED DFEDTARU 日频：按生效日当日 07:43 可见
+        fed_before = visible_series(raw, date(2022, 3, 16), publish).get("us_fed_rate") or []
+        fed_after = visible_series(raw, date(2022, 3, 17), publish).get("us_fed_rate") or []
+        cases.append(("2022-03 加息 03-16 07:43 未生效（上限仍 0.25）",
+                      bool(fed_before) and abs(fed_before[-1][1] - 0.25) < 1e-6))
+        cases.append(("2022-03 加息 03-17 07:43 已生效（上限 0.50）",
+                      bool(fed_after) and abs(fed_after[-1][1] - 0.50) < 1e-6))
 
     failed = [name for name, ok in cases if not ok]
     if failed:
