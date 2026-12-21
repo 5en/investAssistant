@@ -10,7 +10,8 @@ private const val KEY_PREFIX = "holding_"
  *
  * App 每次拿到新数据（按 data 实例 remember 一次）以本地保存的上一状态推进一次：
  * 规则与后端 compute_region 一致（三要素 3/3 进入；已持有且总分 ≥ +2、三要素 ≥ 2/3 继续；
- * 否则退出）。参考资产缺失（confirm == null）时保持原状态不做进出。
+ * 否则退出）。参考资产缺失（confirm == null）时冻结：保持原状态不做进出，
+ * UI 展示「鱼身 · 冻结（数据暂缺）/ 三要素今日未复核」（与后端冻结提醒同口径，2026-12-21）。
  */
 fun resolveBodyHolding(
     context: Context,

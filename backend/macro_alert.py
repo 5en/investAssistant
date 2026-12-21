@@ -67,6 +67,8 @@ EM_DTPOOL = "https://push2ex.eastmoney.com/getTopicDTPool"
 TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 TENCENT_US_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get"
 SINA_KLINE = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
+SINA_US_KLINE = ("https://stock.finance.sina.com.cn/usstock/api/jsonp_v2.php/"
+                 "var%20_x=/US_MinKService.getDailyK")
 EM_KLINE = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 USER_AGENT = (
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
@@ -89,6 +91,8 @@ WINDOW_DAYS = 28  # 转换确认后的复述窗口
 RESTATE_THRESHOLDS = (14, 28)
 SOURCE_ALERT_DAYS = 3  # 数据源连续失败多少天后开始发"数据管道异常"提醒
 SOURCE_REMIND_DAYS = 7  # 持续失败期间，两次提醒的最小间隔（天）
+ASSET_STALE_DAYS = 12  # 资产日线末根 K 线超此自然日数视为失效（覆盖春节最长约 11 天空档）
+ASSET_FAILED_LABELS = {"cn": "沪深300 日线", "us": "标普500 日线"}  # fetch_assets 失败项文案；冻结警示复用
 
 # 固定状态报告节奏："biweekly" 每两周（隔周周一）| "monthly" 每月（当月第一个周一）。
 # 报告在对应周的第一次成功运行时发送（周一被丢弃则顺延到本周下一成功日）。
@@ -498,24 +502,67 @@ def fetch_em_kline(secid: str) -> list[dict] | None:
         return None
 
 
+def fetch_sina_us_kline(symbol: str = ".inx") -> list[dict] | None:
+    """新浪美股指数日 K（JSONP）：标普500 第三源。字段 d/c/v → 日期/收盘/成交量。"""
+    body = http_get(f"{SINA_US_KLINE}?symbol={symbol}")
+    if not body:
+        return None
+    try:
+        start = body.find("[")
+        end = body.rfind("]")
+        if start < 0 or end <= start:
+            return None
+        trades: list[dict] = []
+        for el in json.loads(body[start:end + 1]):
+            ts = parse_day(el.get("d"))
+            close = to_float(el.get("c"))
+            if ts is None or close is None:
+                continue
+            trades.append({"time": ts, "close": close, "volume": to_float(el.get("v")) or 0.0})
+        return trades if len(trades) >= 150 else None
+    except Exception:
+        return None
+
+
+def _fresh_trades(trades: list[dict] | None, today: date | None = None) -> list[dict] | None:
+    """生产取数的新鲜度校验（2026-12-21 P0-3）：末根 K 线距今天超 ASSET_STALE_DAYS → 视为缺失。
+
+    只看生产路径（fetch_assets / fetch_live_closes）；回测的历史分段抓取
+    （backtest_sim 用 fetch_tencent_kline 拉指定年份区间）不经过这里。
+    防的是"接口 200 但返回旧数据"——旧数据会被当正常数据算三要素，比取不到更隐蔽。
+    """
+    if not trades:
+        return None
+    latest = max(int(p["time"]) for p in trades)
+    latest_day = datetime.fromtimestamp(latest / 1000, TZ).date()
+    ref = today or datetime.now(TZ).date()
+    if (ref - latest_day).days > ASSET_STALE_DAYS:
+        print(f"[asset] 数据过期：末根 K 线 {latest_day.isoformat()} 距 {ref.isoformat()} "
+              f"超过 {ASSET_STALE_DAYS} 天，按缺失处理", file=sys.stderr)
+        return None
+    return trades
+
+
 def fetch_assets() -> tuple[dict[str, dict], list[str]]:
-    """鱼身确认参考资产：沪深300（腾讯→新浪）、标普500（腾讯→东财）。"""
+    """鱼身确认参考资产：沪深300（腾讯→新浪→东财）、标普500（腾讯→东财→新浪美股）。"""
     assets: dict[str, dict] = {}
     failed: list[str] = []
 
-    trades = (fetch_tencent_kline(f"{TENCENT_KLINE}?param=sh000300,day,,,640,qfq", "sh000300")
-              or fetch_sina_kline("sh000300"))
+    trades = (_fresh_trades(fetch_tencent_kline(f"{TENCENT_KLINE}?param=sh000300,day,,,640,qfq", "sh000300"))
+              or _fresh_trades(fetch_sina_kline("sh000300"))
+              or _fresh_trades(fetch_em_kline("1.000300")))
     if trades:
         assets["cn"] = {"name": "沪深300", "points": trades}
     else:
-        failed.append("沪深300 日线")
+        failed.append(ASSET_FAILED_LABELS["cn"])
 
-    trades = (fetch_tencent_kline(f"{TENCENT_US_KLINE}?param=usINX,day,,,640,qfq", "usINX")
-              or fetch_em_kline("100.SPX"))
+    trades = (_fresh_trades(fetch_tencent_kline(f"{TENCENT_US_KLINE}?param=usINX,day,,,640,qfq", "usINX"))
+              or _fresh_trades(fetch_em_kline("100.SPX"))
+              or _fresh_trades(fetch_sina_us_kline(".inx")))
     if trades:
         assets["us"] = {"name": "标普500", "points": trades}
     else:
-        failed.append("标普500 日线")
+        failed.append(ASSET_FAILED_LABELS["us"])
 
     return assets, failed
 
@@ -1129,7 +1176,8 @@ def compute_region(region: str, series: dict[str, list], assets: dict[str, dict]
                   "后续紧盯量能与低点是否维持，任一要素走坏需重新评估")
     elif body is None and holding:
         stage = STAGE_BODY
-        advice = "鱼身持有期：资产数据暂缺，三要素暂无法复核，维持此前鱼身判定，待数据恢复后重新评估"
+        advice = ("鱼身持有期：资产数据暂缺，三要素今日未复核，维持此前鱼身判定"
+                  "（冻结值，不会自动提示退出），待数据恢复后重新评估")
     elif holding:
         stage = STAGE_BODY
         advice = (f"鱼身持有期（三要素 {body['confirmed_count']}/{body['total']} 满足，"
@@ -1191,7 +1239,11 @@ def format_check_line(c: dict, indent: str = "  ") -> str:
 
 
 def format_result_lines(result: dict) -> list[str]:
-    lines = [f"当前判定：{result['stage']}（总分 {result['score']:+d}）"]
+    frozen = result.get("body") is None and result.get("stage") == STAGE_BODY
+    head = f"当前判定：{result['stage']}（总分 {result['score']:+d}"
+    if frozen:
+        head += "，资产数据暂缺·鱼身冻结"
+    lines = [head + "）"]
     for c in result["checks"]:
         if c["triggered"]:
             lines.append(format_check_line(c))
@@ -1204,6 +1256,10 @@ def format_result_lines(result: dict) -> list[str]:
         # 与 App 宏观页的背离警示对齐：鱼身确认但 8 信号总分 ≤ -1
         if body["all_confirmed"]:
             lines.extend(divergence_lines(result))
+    elif frozen:
+        lines.append("鱼身三要素：资产数据缺失，今日未复核（维持此前鱼身判定，待数据恢复后重新评估）")
+    else:
+        lines.append("鱼身三要素：资产数据缺失，未计算")
     lines.append(f"建议：{result['advice']}")
     if result.get("region") == "us":
         lines.append("美股：建议长期持有，本策略不适用美股择时（美国档位仅作外部环境输入）")
@@ -1273,6 +1329,7 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
             ],
         )
         body_near_warning(region_key, label, result, r, today, alerts)
+        frozen_warning(region_key, label, result, r, today, alerts)
         return
 
     confirmed_since = date.fromisoformat(r["confirmed_since"])
@@ -1399,6 +1456,9 @@ def process_region(region_key: str, label: str, result: dict, r: dict,
     # 8 信号极端共振（±SCORE_EXTREME）-> 强信号提醒（提前指标，每段行情只发一次）
     score_extreme_warning(region_key, label, result, r, today, alerts, prev_score)
 
+    # 资产数据缺失且仍在鱼身持有 -> 当日冻结警示（同一轮连续冻结只在首日发）
+    frozen_warning(region_key, label, result, r, today, alerts)
+
 
 def extreme_sign_of(score) -> int:
     """+1 / -1 表示得分处于正向 / 负向极端，0 表示未达阈值。"""
@@ -1503,6 +1563,54 @@ def body_near_warning(region_key: str, label: str, result: dict, r: dict,
     )
 
 
+def frozen_warning(region_key: str, label: str, result: dict, r: dict,
+                   today: date, alerts: list) -> None:
+    """鱼身冻结警示（2026-12-21 方案 P0-1）：资产数据缺失导致鱼身冻结时当日即报。
+
+    触发：该地区 body 为 None（资产日线缺失）且仍判鱼身（维持此前持有状态）。
+    同一轮连续冻结只在首日提醒一次（r["frozen_since"]）；恢复后清零，再次冻结重新提醒。
+    不改任何判定 / 建议份数；长期缺失由「数据管道异常」按原节奏复述。
+    """
+    frozen = result.get("body") is None and result.get("stage") == STAGE_BODY
+    if not frozen:
+        r["frozen_since"] = None
+        return
+    if r.get("frozen_since"):
+        return
+    r["frozen_since"] = today.isoformat()
+
+    score = result["score"]
+    parts = effective_parts(result)
+    lines = [f"今日{ASSET_FAILED_LABELS.get(region_key, '参考资产日线')}抓取失败，鱼身三要素今日未复核。"]
+    if parts is not None:
+        lines.append(
+            f"系统按冻结规则维持此前鱼身判定：当前显示的「{result['stage']}」与「建议 {parts}/{TOTAL_PARTS} 份」"
+            "是缺失前的维持值（冻结值），不是今天复核后的结论。")
+    else:
+        lines.append(
+            f"系统按冻结规则维持此前鱼身判定：当前显示的「{result['stage']}」"
+            "是缺失前的维持值（冻结值），不是今天复核后的结论。")
+    lines.append(f"8 信号今日仍可计算：总分 {score:+d}（{result.get('score_stage') or ''}）。")
+    for c in result.get("checks") or []:
+        if c.get("triggered"):
+            lines.append(format_check_line(c))
+    if region_key == "cn":
+        lines.append("危机观察今日同步暂停：它和鱼身三要素用的是同一份沪深300日线，急跌提醒今天也会缺失。")
+        if parts is not None and parts >= 24:
+            lines.append(
+                "若你确认市场正在急跌：按《危机应急手册》第 1 步（当前 24~30/30），"
+                "首日先降到 ≤ 15/30；强平链继续扩散再降到 ≤ 9/30（第 0 步先判类型）。")
+    lines.append("数据恢复后次日自动重新复核并按正常规则判定；连续缺失期间「数据管道异常」仍按原节奏提醒。"
+                 "请手动确认行情。")
+    add_alert(
+        alerts, region_key,
+        short=f"{label}鱼身冻结（资产数据缺失）",
+        kind="鱼身冻结",
+        headline=f"{label}鱼身冻结：资产数据缺失，三要素今日未复核（维持此前鱼身，非今日复核结论）",
+        lines=lines,
+    )
+
+
 def update_source_health(state: dict, failed: list, today: date, alerts: list) -> None:
     """数据源连续失败跟踪：连续 ≥SOURCE_ALERT_DAYS 天失败时发"数据管道异常"提醒，
     持续失败期间每 SOURCE_REMIND_DAYS 天复提醒一次；全部恢复正常后计数清零。"""
@@ -1534,7 +1642,8 @@ def update_source_health(state: dict, failed: list, today: date, alerts: list) -
         lines=[
             f"失败源：{sources}",
             "影响：相关信号当日被跳过，判定分数会向中性偏移；"
-            "资产日线失败时鱼身三要素暂停计算（已确认的鱼身不受影响）。",
+            "资产日线失败时鱼身三要素无法复核——已持有鱼身的地区按冻结规则维持缺失前判定"
+            "（不会自动提示退出，冻结首日另有【鱼身冻结】提醒）。",
             f"持续失败期间每 {SOURCE_REMIND_DAYS} 天提醒一次，恢复后自动停止；"
             "连续多日失败请检查抓取接口（数据源改版或限流）。",
             "建议：异常期间判定可靠性下降，不宜仅凭当日结论操作；"
@@ -1577,15 +1686,19 @@ def periodic_report(state: dict, results: dict, history: list,
             lines.append("")
             lines.append(f"■ {display}：本次数据不足，未能计算")
             continue
+        body = res.get("body")
+        frozen = body is None and res.get("stage") == STAGE_BODY
+        head = f"■ {display}：{res['stage']}（总分 {res['score']:+d}）"
+        if frozen:
+            head += "｜资产数据暂缺·鱼身冻结（三要素未复核）"
         lines.append("")
-        lines.append(f"■ {display}：{res['stage']}（总分 {res['score']:+d}）")
+        lines.append(head)
         prev_score = r.get("week_score")
         if isinstance(prev_score, int):
             lines.append(f"  总分环比：{prev_score:+d} → {res['score']:+d}"
                          f"（{res['score'] - prev_score:+d}）")
         for c in res.get("checks") or []:
             lines.append(format_check_line(c))
-        body = res.get("body")
         if body:
             lines.append(f"  鱼身三要素（{body['asset']}）：满足"
                          f" {body['confirmed_count']}/{body['total']}")
@@ -1595,11 +1708,14 @@ def periodic_report(state: dict, results: dict, history: list,
             # 与 App 对齐：鱼身确认但 8 信号总分 ≤ -1 时提示背离并列出逆风项
             if body["all_confirmed"]:
                 lines.extend(divergence_lines(res, indent="  "))
+        elif frozen:
+            lines.append("  鱼身三要素：资产数据缺失，今日未复核（鱼身判定冻结在缺失前状态，不会自动提示退出）")
         else:
-            lines.append("  鱼身三要素：资产数据不足，未计算")
+            lines.append("  鱼身三要素：资产数据缺失，未计算")
         prev_body = r.get("week_body")
         if isinstance(prev_body, int):
-            cur_txt = f"{body['confirmed_count']}/{body['total']}" if body else "本次未计算"
+            cur_txt = (f"{body['confirmed_count']}/{body['total']}" if body
+                       else ("冻结未复核" if frozen else "本次未计算"))
             lines.append(f"  三要素环比：{prev_body}/3 → {cur_txt}")
         state_line = f"  已确认阶段：{r.get('confirmed')}（自 {r.get('confirmed_since')}）"
         if r.get("window_until"):
@@ -1610,6 +1726,8 @@ def periodic_report(state: dict, results: dict, history: list,
                          f"（{r['candidate_count']}/{CONFIRM_DAYS} 天）")
         line = position_line(res)
         if line:
+            if frozen:
+                line += "（冻结值，非今日复核）"
             lines.append(f"  {line}")
         note = cross_note(res)
         if note:
@@ -1933,6 +2051,7 @@ KIND_TAG = {
     "转换确认": "周期转换确认",
     "转换预警": "周期转换预警",
     "危机观察": "危机观察",
+    "鱼身冻结": "鱼身冻结警示",
     "监控启动": "监控启动",
     "窗口复述": "窗口复述",
     "窗口结束": "转换窗口结束",
@@ -1942,7 +2061,7 @@ KIND_TAG = {
     "定期报告": "定期报告",
 }
 # 一封邮件含多类提醒时，取优先级最高的类型作为主题标签
-KIND_PRIORITY = ("转换确认", "转换预警", "危机观察", "数据异常", "强信号",
+KIND_PRIORITY = ("转换确认", "转换预警", "危机观察", "鱼身冻结", "数据异常", "强信号",
                  "鱼身预警", "窗口结束", "窗口复述", "定期报告", "监控启动")
 
 
@@ -1961,13 +2080,21 @@ def build_email(alerts: list, results: dict[str, dict], failed: list[str]) -> tu
         if not res:
             continue
         body = res.get("body")
-        body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}" if body else ""
+        frozen = body is None and res.get("stage") == STAGE_BODY
+        if body:
+            body_note = f"，鱼身三要素 {body['confirmed_count']}/{body['total']}"
+        elif frozen:
+            body_note = "，资产数据暂缺·鱼身冻结·三要素未复核"
+        else:
+            body_note = ""
         if key == "us":
             snapshot.append(f"美国（外部环境）：{res['stage']}"
                             f"（总分 {res['score']:+d}{body_note}；美股长期持有）")
             continue
         parts = effective_parts(res)
         pos_note = f"，建议 {parts}/{TOTAL_PARTS} 份" if parts is not None else ""
+        if frozen and pos_note:
+            pos_note += "（冻结值）"
         snapshot.append(f"{label}：{res['stage']}（总分 {res['score']:+d}{body_note}{pos_note}）")
 
     # ① 本次要点（主要信息在前）
@@ -2075,9 +2202,9 @@ def fetch_live_closes(assets: dict, today: date) -> dict[str, float]:
         if code == "hs300":
             pts = ((assets.get("cn") or {}).get("points")) or []
         else:
-            pts = fetch_tencent_kline(f"{TENCENT_KLINE}?param={tx},day,,,640,qfq", tx)
+            pts = _fresh_trades(fetch_tencent_kline(f"{TENCENT_KLINE}?param={tx},day,,,640,qfq", tx))
             if not pts:
-                pts = fetch_em_kline(secid)
+                pts = _fresh_trades(fetch_em_kline(secid))
         c = visible_asset_close(pts or [], today)
         if c is not None:
             out[code] = round(c, 2)

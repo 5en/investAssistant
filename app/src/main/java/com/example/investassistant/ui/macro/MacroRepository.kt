@@ -24,7 +24,8 @@ import java.util.Locale
  * - 中国：PMI、CPI、M1/M2、LPR、10Y 国债收益率、两融余额、PPI
  *   —— RPT_ECONOMY_* / RPTA_WEB_RATE / RPTA_WEB_TREASURYYIELD / RPTA_RZRQ_LSHJ 系列
  * - 美国：ISM PMI、失业率、非农、联邦基金目标利率、CPI —— RPT_ECONOMICVALUE_USANEW 按 INDICATOR_ID 过滤
- * - 鱼身确认参考资产：沪深300 / 标普500 日线（腾讯主源，新浪/东财备源，失败降级）
+ * - 鱼身确认参考资产：沪深300 / 标普500 日线（腾讯主源，新浪/东财备源，失败降级；
+ *   末根日线超 12 个自然日视为缺失，与后端 ASSET_STALE_DAYS 同步）
  * - 中国城镇调查失业率：国家统计局接口（部分网络环境会被 WAF 拦截；
  *   作为可选增强源，失败时静默降级，对应卡片自动隐藏）
  *
@@ -41,7 +42,11 @@ class MacroRepository(private val context: Context) {
         private const val TENCENT_US_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get"
         private const val SINA_KLINE =
             "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
+        private const val SINA_US_KLINE =
+            "https://stock.finance.sina.com.cn/usstock/api/jsonp_v2.php/var%20_x=/US_MinKService.getDailyK"
         private const val EM_KLINE = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+        // 资产日线末根 K 线超此自然日数视为失效（覆盖春节最长约 11 天空档；与后端 ASSET_STALE_DAYS 同步）
+        private const val ASSET_STALE_DAYS = 12
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
     }
@@ -429,20 +434,40 @@ class MacroRepository(private val context: Context) {
         listOfNotNull(cnTask.await(), usTask.await())
     }
 
-    /** 中国：沪深300 日线（腾讯主源 → 新浪备源） */
+    /** 中国：沪深300 日线（腾讯主源 → 新浪备源 → 东财第三源） */
     private suspend fun fetchCnAssetTrend(): AssetTrend? {
-        val trades = tencentKline("$TENCENT_KLINE?param=sh000300,day,,,640,qfq", "sh000300")
-            ?: sinaKline("sh000300")
+        val trades = freshTrades(tencentKline("$TENCENT_KLINE?param=sh000300,day,,,640,qfq", "sh000300"))
+            ?: freshTrades(sinaKline("sh000300"))
+            ?: freshTrades(eastmoneyKline("1.000300"))
             ?: return null
         return AssetTrend("cn_hs300", MacroRegion.CN, "沪深300", trades)
     }
 
-    /** 美国：标普500 日线（腾讯美股主源 → 东财备源；均失败则该地区鱼身确认降级） */
+    /** 美国：标普500 日线（腾讯美股主源 → 东财备源 → 新浪美股第三源；均失败则该地区鱼身确认降级） */
     private suspend fun fetchUsAssetTrend(): AssetTrend? {
-        val trades = tencentKline("$TENCENT_US_KLINE?param=usINX,day,,,640,qfq", "usINX")
-            ?: eastmoneyKline("100.SPX")
+        val trades = freshTrades(tencentKline("$TENCENT_US_KLINE?param=usINX,day,,,640,qfq", "usINX"))
+            ?: freshTrades(eastmoneyKline("100.SPX"))
+            ?: freshTrades(sinaUsKline(".inx"))
             ?: return null
         return AssetTrend("us_spx", MacroRegion.US, "标普500", trades)
+    }
+
+    /**
+     * 新鲜度校验（与后端 _fresh_trades 同步）：末根日线距今天超 ASSET_STALE_DAYS 视为缺失，
+     * 返回 null 后走「参考资产数据不足」路径（已持有鱼身时 UI 显示冻结语义）。
+     */
+    private fun freshTrades(trades: List<AssetTrade>?): List<AssetTrade>? {
+        if (trades.isNullOrEmpty()) return null
+        val latest = trades.maxOf { it.time }
+        fun startOfDay(ms: Long): Long = Calendar.getInstance().apply {
+            timeInMillis = ms
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val ageDays = ((startOfDay(System.currentTimeMillis()) - startOfDay(latest)) / 86_400_000L).toInt()
+        return if (ageDays > ASSET_STALE_DAYS) null else trades
     }
 
     /** 腾讯日 K：数组格式 [日期, 开, 收, 高, 低, 成交量] */
@@ -476,6 +501,25 @@ class MacroRepository(private val context: Context) {
                 val volume = obj.str("volume")?.toFloatOrNull() ?: 0f
                 AssetTrade(time, close, volume)
             }.takeIf { it.size >= 150 }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 新浪美股日 K（第三备源，JSONP）：取 [ 与 ] 之间数组，字段 d 日期 / c 收盘 / v 成交量 */
+    private fun sinaUsKline(symbol: String): List<AssetTrade>? {
+        val body = httpGet("$SINA_US_KLINE?symbol=$symbol") ?: return null
+        return try {
+            val start = body.indexOf('[')
+            val end = body.lastIndexOf(']')
+            if (start < 0 || end <= start) return null
+            JsonParser.parseString(body.substring(start, end + 1)).asJsonArray.mapNotNull { el ->
+                val obj = el.asJsonObject
+                val time = parseDay(obj.str("d")) ?: return@mapNotNull null
+                val close = obj.str("c")?.toFloatOrNull() ?: return@mapNotNull null
+                val volume = obj.str("v")?.toFloatOrNull() ?: 0f
+                AssetTrade(time, close, volume)
+            }.takeLast(640).takeIf { it.size >= 150 }
         } catch (e: Exception) {
             null
         }

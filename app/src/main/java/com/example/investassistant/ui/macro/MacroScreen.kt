@@ -392,6 +392,8 @@ private fun ScoreBlock(
     adviceOverride: String? = null
 ) {
     val bodyConfirmed = bodyConfirm?.allConfirmed == true
+    // 参考资产日线缺失（data.assets 无该地区）：holding 为本地冻结值，UI 须显示冻结语义
+    val bodyMissing = bodyConfirm == null
     val holdingOnly = bodyHolding && !bodyConfirmed
     val bodyTwoThird = bodyConfirm != null && !bodyConfirm.allConfirmed &&
         bodyConfirm.confirmedCount == bodyConfirm.totalCount - 1
@@ -409,7 +411,7 @@ private fun ScoreBlock(
                 Text(
                     text = when {
                         bodyConfirmed -> "鱼身 · 趋势确认"
-                        holdingOnly -> "鱼身 · 持有期"
+                        holdingOnly -> if (bodyMissing) "鱼身 · 冻结（数据暂缺）" else "鱼身 · 持有期"
                         else -> "${score.verdict}  ${if (score.totalScore > 0) "+" else ""}${score.totalScore} 分"
                     },
                     color = color,
@@ -432,6 +434,8 @@ private fun ScoreBlock(
                 adviceOverride != null -> adviceOverride
                 bodyConfirmed ->
                     "鱼身主升确认：三要素齐备，属于历史上最值得持有的阶段；后续紧盯量能与低点是否维持，任一要素走坏需重新评估"
+                holdingOnly && bodyMissing ->
+                    "鱼身持有期：资产数据暂缺，三要素今日未复核，维持此前鱼身判定（冻结值），待数据恢复后重新评估"
                 holdingOnly ->
                     "鱼身持有期：三要素 ${bodyConfirm?.confirmedCount}/${bodyConfirm?.totalCount}、" +
                         "总分 ${if (score.totalScore > 0) "+" else ""}${score.totalScore}，" +
@@ -459,9 +463,13 @@ private fun ScoreBlock(
         }
         if (holdingOnly) {
             Text(
-                "鱼身持有期：三要素未齐备（${bodyConfirm?.confirmedCount}/${bodyConfirm?.totalCount}），" +
-                    "但已进入鱼身且总分 ≥ +2、三要素 ≥ 2/3，按规则继续持有鱼身（30/30）；" +
-                    "一旦总分跌破 +2 或三要素低于 2/3 即退出鱼身",
+                if (bodyMissing)
+                    "冻结规则：资产日线缺失期间维持此前鱼身判定、不做进出；参考资产数据恢复后按正常规则重新复核" +
+                        "（当前显示的阶段与份数为维持值，不是今日复核结果）"
+                else
+                    "鱼身持有期：三要素未齐备（${bodyConfirm?.confirmedCount}/${bodyConfirm?.totalCount}），" +
+                        "但已进入鱼身且总分 ≥ +2、三要素 ≥ 2/3，按规则继续持有鱼身（30/30）；" +
+                        "一旦总分跌破 +2 或三要素低于 2/3 即退出鱼身",
                 fontSize = 10.sp,
                 lineHeight = 15.sp,
                 color = SecondaryOrange
@@ -546,9 +554,12 @@ private fun ScoreBlock(
 private fun BodyConfirmSection(confirm: BodyConfirm?, allConfirmed: Boolean, holdingOnly: Boolean) {
     if (confirm == null) {
         Text(
-            "鱼身未确认 · 参考资产数据不足，暂时无法判定（刷新后重试）",
+            if (holdingOnly)
+                "鱼身三要素：资产数据缺失，今日未复核（维持此前鱼身判定，待数据恢复后重新评估）"
+            else
+                "鱼身未确认 · 参考资产数据不足，暂时无法判定（刷新后重试）",
             fontSize = 10.sp,
-            color = NeutralGray
+            color = if (holdingOnly) SecondaryOrange else NeutralGray
         )
         return
     }
