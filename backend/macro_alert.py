@@ -78,7 +78,8 @@ USER_AGENT = (
 DAY_MS = 24 * 60 * 60 * 1000
 
 REGIONS = (("cn", "中国"), ("us", "美国"))
-CONFIRM_DAYS = 3  # 候选阶段连续一致天数（标签存档/确认邮件用；建议份数首日预警即执行）
+CONFIRM_DAYS = 3  # 候选阶段连续一致天数（标签存档/确认邮件用；建议份数首日预警即执行；
+# 2026-12-21 候选 A：美国档位转好时中国联动加仓等 3 天确认，确认当天起用新档位，见 linkage_us_stage）
 BODY_HOLD_MIN_SCORE = 2  # 鱼身持有迟滞：已进入鱼身后总分 ≥ +2 且三要素 ≥ 2/3 即继续持有鱼身
 # 旧 3 日降档/观察期常量已停用（2026-12-16 决策，采用 docs/rule-variants-v4-hold.md 的 B 方案）；
 # 仅保留名称供历史回测脚本赋值，避免旧脚本 AttributeError。
@@ -121,6 +122,9 @@ STAGE_POSITION = {
 # 仅实际调整仓位时在邮件中提示。
 # 中美同处鱼头区域时美国进入 6 成共振档（18/30）；中国非鱼身阶段默认封顶 18/30，
 # 中美任一方鱼身三要素达 2/3（鱼身预警）时放宽至 8 成（24/30）。
+# 2026-12-21 采纳候选 A「联动放宽等确认」（docs/rule-variants-n2-linkage-pmi.md）：
+# 美国档位转好（联动 Δ 变大 → 中国份数上调）时等 CONFIRM_DAYS 天确认，确认前仍用
+# 已确认档位；美国档位转差（Δ 变小）当日即用最新档位——只推迟加仓、从不推迟减仓。
 CROSS_DELTA_BY_US_STAGE = {
     "鱼尾风险区": -12,
     "偏鱼尾": -10,
@@ -806,6 +810,30 @@ def cross_delta_for(us_stage: str | None, cn_stage: str | None = None) -> int:
     return delta
 
 
+def linkage_us_stage(us_latest: str | None, us_state: dict | None,
+                     cn_stage: str | None) -> str | None:
+    """跨市场联动当日使用的美国档位（2026-12-21 候选 A「联动放宽等确认」）。
+
+    us_state 为昨日收盘时的 state.regions['us']（中国先于美国处理，此时尚未推进今日状态）：
+    - 美国档位转好（联动 Δ 变大 → 中国建议份数上调）时，连续 CONFIRM_DAYS 天确认前
+      仍用已确认档位；若今天是候选连续第 CONFIRM_DAYS 天（今日状态推进后即确认），
+      确认当天起改用最新档位；
+    - 美国档位转差（Δ 变小或不变）当日即用最新档位——只推迟加仓、从不推迟减仓。
+    """
+    if us_latest is None:
+        return None
+    confirmed = (us_state or {}).get("confirmed")
+    if not confirmed or us_latest == confirmed:
+        return us_latest
+    if cross_delta_for(us_latest, cn_stage) <= cross_delta_for(confirmed, cn_stage):
+        return us_latest
+    candidate = (us_state or {}).get("candidate")
+    count = int((us_state or {}).get("candidate_count") or 0)
+    if candidate == us_latest and count + 1 >= CONFIRM_DAYS:
+        return us_latest
+    return confirmed
+
+
 def body_near_state(result: dict | None) -> bool:
     """鱼身三要素是否已达 2/3 及以上（含已确认鱼身）。"""
     body = (result or {}).get("body") or {}
@@ -835,12 +863,15 @@ def cross_note(result: dict) -> str | None:
             f"{action}至 {new}/{TOTAL_PARTS}（{reason}）")
 
 
-def apply_cross_positions(results: dict[str, dict]) -> None:
+def apply_cross_positions(results: dict[str, dict],
+                          regions_state: dict | None = None) -> None:
     """应用跨市场联动（美国 -> 中国，只改建议份数，不改评分/阶段）：
     - 按美国档位分档调整（含中国鱼身）：中性 -6、偏鱼尾 -10、鱼尾风险区 -12；
       美国鱼头 +6、美国鱼身 +12；
     - 中美同处鱼头区域：美国进入 6 成共振档；中国默认封顶 18，
-      任一方鱼身三要素达 2/3 时放宽至 24。"""
+      任一方鱼身三要素达 2/3 时放宽至 24；
+    - 2026-12-21 候选 A：美国档位转好等确认（linkage_us_stage），
+      regions_state 传入昨日状态（state["regions"]）；不传则直接用最新档位。"""
     cn = results.get("cn")
     us = results.get("us")
     if us is not None:
@@ -856,7 +887,8 @@ def apply_cross_positions(results: dict[str, dict]) -> None:
         cn["cross_us_stage"] = None
         return
     cn_stage = cn.get("stage")
-    us_stage = us.get("stage")
+    us_state = (regions_state or {}).get("us")
+    us_stage = linkage_us_stage(us.get("stage"), us_state, cn_stage)
     cn["cross_us_stage"] = us_stage
     cn["cross_delta"] = cross_delta_for(us_stage, cn_stage)
     if cn_stage == "鱼头区域" and us_stage == "鱼头区域":
@@ -2312,8 +2344,8 @@ def main() -> int:
         body = result.get("body")
         body_str = f"{body['confirmed_count']}/{body['total']}" if body else "无资产数据"
         print(f"[{label}] stage={result['stage']} score={result['score']:+d} body={body_str}")
-    # 先算两地区结果，再应用跨市场联动（仅建议仓位），最后推进各区域状态机
-    apply_cross_positions(results)
+    # 先算两地区结果，再应用跨市场联动（仅建议仓位；传昨日状态，候选 A 美国档位转好等确认），最后推进各区域状态机
+    apply_cross_positions(results, regions_state)
     results["commodities"] = compute_commodities(series)
     for key, label in REGIONS:
         result = results.get(key)

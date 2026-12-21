@@ -269,8 +269,13 @@ private fun CycleCard(data: MacroData) {
         resolveBodyHolding(context, MacroRegion.CN, cnConfirm, cn?.totalScore ?: 0)
     }
     // 跨市场联动（与后端 apply_cross_positions 同口径）：仅美国 -> 中国、仅建议仓位
-    val usStage = if (usHolding) "鱼身" else us?.verdict
+    val usLiveStage = if (usHolding) "鱼身" else us?.verdict
     val cnStage = if (cnHolding) "鱼身" else cn?.verdict
+    // 2026-12-21 候选 A「联动放宽等确认」：美国档位转好等 3 天确认，转差当日生效
+    val usLinkage = remember(data) {
+        usLiveStage?.let { resolveUsLinkageStage(context, it) }
+    }
+    val usStage = usLinkage?.stage ?: usLiveStage
     val cnBaseParts = cnStage?.let { suggestedPositionParts(it) }
     var cnParts = cnBaseParts
     var cnCrossNote: String? = null
@@ -293,7 +298,12 @@ private fun CycleCard(data: MacroData) {
                 else -> "外部逆风，减仓"
             }
             val action = if (delta > 0) "上调" else "下调"
-            cnCrossNote = "联动：美国 $usStage → 中国仓位由 $cnBaseParts/30 ${action}至 $adjusted/30（$reason）"
+            val pendingNote = usLinkage?.let { link ->
+                link.pendingLive?.let { pending ->
+                    "；美国新档位 $pending 确认中 ${link.pendingDays}/$LINKAGE_CONFIRM_DAYS 天"
+                }
+            } ?: ""
+            cnCrossNote = "联动：美国 $usStage → 中国仓位由 $cnBaseParts/30 ${action}至 $adjusted/30（$reason$pendingNote）"
         }
         cnParts = adjusted
     }

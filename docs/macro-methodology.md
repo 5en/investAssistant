@@ -1,6 +1,6 @@
 # 宏观周期判定：方法与技术说明
 
-> 适用版本：2026-12-21（初版 + 历史统计页 + 危机观察 + V4-B 鱼身持有迟滞 + 大宗商品袖套回测 + 资产数据缺失冻结保护）
+> 适用版本：2026-12-21（初版 + 历史统计页 + 危机观察 + V4-B 鱼身持有迟滞 + 大宗商品袖套回测 + 资产数据缺失冻结保护 + A 联动放宽等确认）
 > 读者：作者本人（技术细节）+ 投资人（原理与风险）。前半部分白话，后半部分工程口径。
 > **维护约定**：凡改动宏观相关代码（`ui/macro/*.kt`、`backend/macro_alert.py`）、数据源、阈值、仓位规则，必须同步更新本文对应章节，并在文末「更新记录」追加一行。
 
@@ -35,6 +35,8 @@
 3. **放量 / 趋势上涨**：放量上涨，或者创 60 日新高且中期均线仍在上行（二选一）。
 
 **跨市场联动**：美国只作为中国的「外部环境」，美国档位会加 / 减中国的建议仓位，但不改中国评分和阶段。美国自己不给仓位建议。
+
+**联动放宽等确认（2026-12-21 起，候选 A）**：美国档位**转好**（会把中国仓位往上调）时，不当天就加，要等美国新档位连续 3 天确认才加（第 3 天确认当天生效）；美国档位**转差**（会把中国仓位往下调）时当天就减，不拖延。一句话：**减仓不延迟，加仓等确认**。
 
 **鱼身持有迟滞（2026-12-16 起）**：三要素齐备即进入鱼身（满仓 30/30）；进入后只要 8 信号总分 ≥ +2 且三要素仍满足 2/3，就继续留在鱼身；不再满足才退出，按 8 信号分数回到对应档位（不再有「连续 3 天降档到 5 成」的观察期）。
 
@@ -246,7 +248,11 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 仅 **美国 → 中国**，只影响建议仓位，不改评分/阶段。
 
 1. 中国档位（鱼身优先）→ 基准份数 `base`（见 2.3.1）。
-2. 按美国档位取联动 Δ（`crossDeltaFor`）：
+2. 取联动用的美国档位（`linkage_us_stage` / App `linkageUsStage`，2026-12-21 候选 A「联动放宽等确认」）：
+   - 美国最新档位与已确认档位相同，或**转差**（联动 Δ 变小或不变）→ 直接用最新档位（当日生效）；
+   - 美国档位**转好**（联动 Δ 变大）→ 在连续 `CONFIRM_DAYS = 3` 天确认前仍用已确认档位；若当天是候选连续第 3 天（当日推进后即确认），确认当天起用最新档位。
+   - 后端用 `state.regions["us"]` 的 `confirmed / candidate / candidate_count`（先于美国状态推进读取，即昨日状态），`process_region` 的 3 天确认逻辑不变；App 用本地 `MacroLinkageStore.kt`（按自然日推进，同口径状态机）。
+3. 按联动用的美国档位取 Δ（`crossDeltaFor`）：
 
    | 美国档位 | Δ |
    |---|---|
@@ -257,16 +263,18 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
    | 偏鱼尾 | −10 |
    | 鱼尾风险区 | −12 |
 
-3. 若非鱼身阶段，设封顶 `cap`：
+4. 若非鱼身阶段，设封顶 `cap`：
    - 默认 `DUAL_HEAD_POSITION_PARTS = 18/30`（6 成）；
    - 若中美任一方鱼身三要素 ≥ 2/3（`bodyNear`）→ `BODY_NEAR_POSITION_PARTS = 24/30`（8 成）。
-4. 最终份数 = `min(base + Δ, cap)`（鱼身阶段不封顶）再 `coerceIn(0, 30)`。
-5. 仓位变化时展示联动说明（如「美国 中性 → 中国仓位由 15/30 下调至 9/30」）。
-6. 美国只显示外部环境说明，不给建议持仓。
+5. 最终份数 = `min(base + Δ, cap)`（鱼身阶段不封顶）再 `coerceIn(0, 30)`。
+6. 仓位变化时展示联动说明（如「美国 中性 → 中国仓位由 15/30 下调至 9/30」）；美国新档位转好待确认时，App 在说明中附「美国新档位 X 确认中 n/3 天」。
+7. 美国只显示外部环境说明，不给建议持仓。
 
 > 2026-12-14 决策：取消「中国鱼头区域及以上时负向扣减减半」→ 负向扣减对所有中国阶段一致（`US_LINKAGE_HALF = False`），见 `docs/rule-variants-2019_2026.md`。
 >
 > 2026-12-16 起鱼身持有期阶段仍为「鱼身」，联动按鱼身档正常叠加（不再有观察期固定 15/30 且不叠加联动的特例）。
+>
+> 2026-12-21 采纳候选 A「联动放宽等确认」（依据 `docs/rule-variants-n2-linkage-pmi.md`，预登记 5 条验收标准唯一全部通过）：美国档位转好时中国联动加仓等 3 天确认、转差当日生效；回放全期 +60.05%（基线 +61.37%，为基线 97.8%）、最大回撤 −10.76% 不变、调仓 150 → 140，两处「美国转好当日 3→9」推迟 2 天（2022-03-02 → 03-04、2023-08-02 → 08-04），2024-02 的 15/30 保留。不改变中国阶段标签与评分。
 
 ### 2.6 大宗商品袖套（`MacroCommodity.kt`）
 
@@ -305,7 +313,7 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 
 与 App 同源数据、同口径规则（**Kotlin 与 Python 两套实现，改规则必须双向同步**）。每日运行（见 `.github/workflows`），通过 QQ 邮箱 SMTP 发信，状态落 `backend/state.json`，历史落 `backend/history.json`。
 
-- 状态机：候选阶段连续 `CONFIRM_DAYS = 3` 天一致才确认切换（存档/复盘用）；建议份数按预警首日执行。
+- 状态机：候选阶段连续 `CONFIRM_DAYS = 3` 天一致才确认切换（存档/复盘用）；建议份数按预警首日执行。2026-12-21 起（候选 A）：美国档位转好时，中国联动加仓也等这 3 天确认（确认当天生效），美国档位转差当日生效（`linkage_us_stage`，见 2.5）。
 - 鱼身持有迟滞：`compute_region` 按 `body_holding` 状态推进——三要素齐备进入鱼身；已持有且总分 ≥ `BODY_HOLD_MIN_SCORE = 2`、三要素 ≥ 2/3 继续鱼身；否则退出按分数回落。`process_region` 每日把结果写回 `state.regions[*].body_holding`；旧 `BODY_WEAK_DAYS / BODY_DROP_DAYS / 观察期 15 份 / 鱼身走弱预警` 已停用（常量仅保留用于旧脚本兼容）。
 - 强信号提醒：8 信号总分绝对值 ≥ `SCORE_EXTREME = 4`（每段行情一次，提前指标）。
 - 警示类：鱼身确认但总分 ≤ −1 的背离警示、鱼身三要素 2/3 临界预警等。
@@ -322,21 +330,22 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 
 **2.9.1 回测口径（`backend/export_reliability.py` → `app/src/main/assets/macro_history.json`）**
 
-- 复用 `backend/backtest_sim.py` 的 `simulate(start, end)`，**一次连续重演** `START = 2019-10-01` → 运行当日（导出时间 2026-12-17，2635 个快照日）；规则口径固定为生产 V4-B：`BODY_HOLD_MIN_SCORE=2`（鱼身持有迟滞）、`US_LINKAGE_HALF=False`、`VOLUME_RELAX=True`。所有规则产出直接调用生产函数，无未来数据。
+- 复用 `backend/backtest_sim.py` 的 `simulate(start, end)`，**一次连续重演** `START = 2019-10-01` → 运行当日（导出时间 2026-12-21，2639 个快照日）；规则口径固定为生产 V4-B + A（候选 A「联动放宽等确认」内置于 `apply_cross_positions`，无开关）：`BODY_HOLD_MIN_SCORE=2`（鱼身持有迟滞）、`US_LINKAGE_HALF=False`、`VOLUME_RELAX=True`。所有规则产出直接调用生产函数，无未来数据。
 - 四个买入指数：沪深300（`hs300`）、中证500（`zz500`）、中证1000（`zz1000`）、科创100（`kc100`）。四指数共用同一条建议份数序列，只把各自指数的日涨跌套到 `parts/30` 仓位上，不按指数重算信号。
 - 指数日线：腾讯前复权日线（2000 根，`sh000300` / `sh000905` / `sh000852` / `sh000698`），东财日线兜底；不足 150 根或缺失则跳过该指数并告警。科创100 于 2023-08-07 发布，**严格从 2023-08-08 起算**（不使用东财 2019 年起的倒推回填数据）；中证500 / 中证1000 与沪深300 同自 2019-10 起。
 - 快照 `meta["daily"]`：`{date, cn:{stage, score, parts, body_holding, body_all_confirmed, observed, close, fed_rate}}`（`observed` 为旧字段占位，恒为 false；`body_holding` 表示处于鱼身持有期，`body_all_confirmed` 表示三要素 3/3 齐备），`close` 为当日 07:43 前已知的最近收盘（通常是前一交易日收盘）。导出时各指数按「当日 00:00 之前最新的该指数收盘」取严格可见价格（`visible_closes`，二分查找），缺失前值向后填充。
 - 收益公式（**不含现金利息、股息、交易成本、滑点**）：相邻快照 `idxRet = close[i]/close[i-1] − 1`，`stratRet = parts[i-1]/30 × idxRet`，净值逐日复利（起点 1.0）。benchmark 为所选指数价格收益。
 - 输出结构：`{generatedAt, ruleVersion, start, end, days, indices:[{code, name, start, end, days, overall, windows, yearly, daily, events, reliability}]}`，每个指数独立计算：
   - `overall` / 三窗口 `windows`（2019-10~2020-12、2021-01~2023-12、2024-01~至今；指数起点较晚时按实际起点裁剪并改标签，如科创100 为 `2023-08 ~ 2023-12`、`2024-01 ~ 至今`，起点前窗口跳过）/ 逐年 `yearly`：策略收益、指数收益、超额、年化（按 252 交易日或快照日折算）、策略/指数最大回撤、平均仓位份数、调仓次数、空仓占比、天数。
-  > 与 `docs/rule-variants-2019_2026.md` 的窗口数字口径不同：那边含现金计息且分段独立重演，本页是连续复利 + 纯价格收益；本页现行 V4-B 数字与 `docs/rule-variants-v4-hold.md` 的 B 方案（纯价格收益、连续重演）一致。
+  > 与 `docs/rule-variants-2019_2026.md` 的窗口数字口径不同：那边含现金计息且分段独立重演，本页是连续复利 + 纯价格收益；2026-12-21 起的现行数字（V4-B + A）与 `docs/rule-variants-n2-linkage-pmi.md` 的 A 变体（纯价格收益、连续重演）逐项一致（此前 V4-B 数字与 `docs/rule-variants-v4-hold.md` 的 B 方案一致）。
   - `events`：建议份数变化的逐条明细 `{d, from, to, dir, stage, idx20, idx60, notice}`；`dir` 为 add / cut，`idx20/60` 为事件日快照收盘起 20 / 60 个交易日后的所选指数涨跌，`notice` 为当日邮件类型（剔除「定期报告 / 窗口复述 / 窗口结束 / 监控启动」）；指数起点处若相对前一快照份数有变化也记一条边界事件。
   - `reliability`：
     - `stageForward`：六个阶段（鱼头区域 / 偏鱼头 / 中性 / 偏鱼尾 / 鱼尾风险区 / 鱼身）快照后 20 / 60 日所选指数平均涨跌与 60 日胜率、天数；
     - `bodyConfirms`：鱼身确认事件汇总（`n`、所选指数与策略的 20 / 60 日平均收益与胜率）及逐条 `events`；
     - `changeForward`：加仓 / 减仓后 20 / 60 日所选指数平均涨跌与胜率。
   - `daily`：`{d, nav, bench, parts, stage}` 逐日序列，供净值与仓位图（`bench` 为所选指数净值）。
-- 现行导出（截至 2026-12-17）：沪深300 策略 +61.4% / 指数 +4.7%、最大回撤 −10.8% / −45.6%；中证500 +103.2% / +32.8%、−14.5% / −41.8%；中证1000 +109.9% / +18.4%、−16.4% / −46.7%；科创100（2023-08-08 起，1228 个快照）+100.1% / +28.6%、−14.2% / −49.5%。小盘指数弹性更大、回撤也更深。重新导出：`python backend/export_reliability.py --out app/src/main/assets/macro_history.json`（默认输出到该路径，`--end` 可指定结束日）。
+- 现行导出（截至 2026-12-21，V4-B + A）：沪深300 策略 +60.05% / 指数 +4.62%、最大回撤 −10.76% / −45.6%；中证500 +102.9% / +31.1%、−15.3% / −41.8%；中证1000 +111.3% / +17.2%、−16.8% / −46.7%；科创100（2023-08-08 起，1232 个快照）+108.1% / +27.0%、−14.0% / −49.5%。小盘指数弹性更大、回撤也更深。重新导出：`python backend/export_reliability.py --out app/src/main/assets/macro_history.json`（默认输出到该路径，`--end` 可指定结束日）。
+  - 数据源备注（2026-12-21 重新导出）：FRED `fredgraph.csv` 端点被 Akamai 403 拦截，`fetch_fed_backtest` 会自动退回东财 FOMC 决议行（可见性偏保守，回放结果与 N2 的 FRED 口径不符：全期 +65.03%、2024-02 出现 5/30）；本次改用美联储官网 Open Market Operations 页的利率变动表重建同口径 DFEDTARU 日频序列（逐日阶梯填充，变动日与目标区间上限同 FRED：2019-09-19 2.00、2019-10-31 1.75、2020-03-04 1.25、2020-03-16 0.25 … 2026-12-10 4.25）完成重演，时点严格自检 46 项，回放指纹与 `docs/rule-variants-n2-linkage-pmi.md` 的 A 变体逐项一致（全期 +60.05%、调仓 140、2024-02 全月 15/30、邮件 628 等）。回放代码未改（临时验证脚本已删除）：`backtest_sim.fetch_fred_daily` 仍优先 FRED、不可达才退回东财。
 
 **2.9.2 实盘跟踪（`backend/live_track.json`）**
 
@@ -373,8 +382,9 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 |---|---|
 | `ui/macro/MacroRepository.kt` | 数据抓取、解析、备源（资产日线三源 + 12 天新鲜度校验）、缓存 |
 | `ui/macro/MacroModels.kt` | 数据结构（`MacroSeries` / `AssetTrend` / `MacroData`） |
-| `ui/macro/MacroScore.kt` | 8 信号打分、五档、基准仓位、联动常量、鱼身持有迟滞常量与判定（`BODY_HOLD_MIN_SCORE` / `nextBodyHolding`） |
+| `ui/macro/MacroScore.kt` | 8 信号打分、五档、基准仓位、联动常量与规则（`crossDeltaFor` / `linkageUsStage`）、鱼身持有迟滞常量与判定（`BODY_HOLD_MIN_SCORE` / `nextBodyHolding`） |
 | `ui/macro/MacroBodyHoldStore.kt` | 鱼身持有状态本地持久化（SharedPreferences，与后端 `body_holding` 同步） |
+| `ui/macro/MacroLinkageStore.kt` | 美国档位确认状态本地持久化（SharedPreferences，与后端 `state.regions["us"]` 的 confirmed / candidate / candidate_count 同步；候选 A 联动放宽等确认） |
 | `ui/macro/MacroBodyConfirm.kt` | 鱼身三要素（宽松启动 / 低点抬高 / 放量或趋势） |
 | `ui/macro/MacroCommodity.kt` | 大宗商品袖套（金 / 银 / 铜） |
 | `ui/macro/MacroScreen.kt` | 页面展示、联动后最终仓位合成 |
@@ -387,7 +397,7 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 | `app/src/main/assets/macro_history.json` | 严格回测导出数据（四指数，由 `backend/export_reliability.py` 生成） |
 | `backend/macro_alert.py` | 后端每日提醒（与 App 规则同步），并写 `backend/live_track.json` 实盘快照（含四指数收盘 `closes`）；危机观察提醒（只提醒不改仓，见 2.10）；鱼身冻结警示与新鲜度校验（见 2.8） |
 | `backend/export_reliability.py` | 导出历史统计资产数据（四指数严格回测 + 事件 + 可靠性统计） |
-| `docs/rule-variants-2019_2026.md`、`docs/rule-compare-2024_2026.md`、`docs/rule-variants-v4-hold.md` 等 | 规则变体对比与回测记录（V4-B 采纳依据） |
+| `docs/rule-variants-2019_2026.md`、`docs/rule-compare-2024_2026.md`、`docs/rule-variants-v4-hold.md`、`docs/rule-variants-n2-linkage-pmi.md` 等 | 规则变体对比与回测记录（V4-B 采纳依据；候选 A 联动放宽等确认采纳依据） |
 | `docs/freeze-alert-verification.md` | 资产数据缺失「鱼身冻结」保护（P0）方案与场景模拟输出 |
 
 ---
@@ -396,7 +406,7 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 
 - 摆动低点需要右侧 5 个交易日确认，低点识别天然滞后；「现价」是最后一根日 K 的收盘价（盘中会变）。
 - 宏观数据月度发布，存在发布时滞；第三方接口偶发缺失 / 字段变更（如 NBS 失业率需 Cookie）。
-- App 仅在本地保存鱼身持有状态（`MacroBodyHoldStore.kt`，SharedPreferences 单布尔值），阶段确认存档、窗口复述、重复提醒等仍由后端状态机承担；若多日未打开 App，本地持有状态可能滞后于后端（下次打开按当日条件推进会自行纠正）。两套实现（Kotlin / Python）靠人工同步，存在漂移风险。
+- App 仅在本地保存鱼身持有状态（`MacroBodyHoldStore.kt`，SharedPreferences 单布尔值）与美国档位确认进度（`MacroLinkageStore.kt`，本地按自然日推进一次，用于联动放宽等确认），阶段确认存档、窗口复述、重复提醒等仍由后端状态机承担；若多日未打开 App，本地持有状态可能滞后于后端（下次打开按当日条件推进会自行纠正），美国档位确认进度也只在打开当日起算（连续打开 3 天追上；份数以后端 07:43 运行的邮件为准）。两套实现（Kotlin / Python）靠人工同步，存在漂移风险。
 - 阈值和评分权重是人为设定的经验值，回测存在历史窗口选择偏差，不保证未来有效。
 - 鱼身冻结不设超时：若参考资产日线长期缺失（三源全挂或持续过期）且市场急跌，系统只会维持原判定（冻结首日【鱼身冻结】提醒 + 之后每 7 天「数据管道异常」复述），不会自动提示退出；需按 1.6《危机应急手册》手动确认行情，数据恢复后按当日数据重新复核。
 - 四指数对比只反映「买入指数不同」，策略信号与建议份数仍按沪深300 + 宏观规则统一计算，未按各指数单独调参；科创100 样本自 2023-08 起、历史短且波动更大，结论需谨慎；指数日线来自第三方前复权接口，与官方点位可能有差异。
@@ -419,3 +429,4 @@ App 每次进入宏观 tab（或手动刷新）并发拉取以下数据（`Macro
 | 2026-12-21 | PMI 降噪与鱼身再进入迟滞候选回放评估（**结论：均不采纳，生产规则维持 V4-B，App 与后端代码未改**）：候选为 U1 美国 PMI 改制造业+服务业复合（东财服务业 PMI `EMG00002791`）、U2 / C2 PMI 方向改 3 月均值环比、C1 中国 50±0.5 死区、R1 鱼身退出后 7 个自然日再进入冷静期、R2 退出后 28 个自然日内总分 ≥ +2 且三要素 ≥ 2/3 可再进入。回放时曾临时加默认关闭的后端开关并新增 `variant_v5_compare.py`，严格重演 12 个变体 × 2019-10 ~ 2026-12-21（预先登记四条验收标准，无一通过）；结论确定后已撤回全部开关与回放脚本，结果与依据存档于 `docs/rule-variants-v5-pmi-hysteresis.md`。同步 2.3 / 2.4。 |
 | 2026-12-21 | 大宗商品袖套（金/银/铜）严格回放（`backend/commodity_backtest.py` → `docs/commodity-sleeve-backtest.md`，2010-01 ~ 2026-12-21，46 项时点严格自检）：现行 V1 规则三个品种均未过预登记可靠性门槛（金/银对同均仓固定与恒定 3 份有正超额、三段为正，但回撤更深；铜无超额、跑输恒定 3 份）；12 个变体×品种检验仅黄金 M1（波动率校准）四项全过，不采纳。**规则与判定逻辑未改**；仅将大宗「建议份数」措辞降级为「环境参考份数（回测未过可靠性门槛，不是建议仓位）」：App `MacroScreen.kt`（`CommodityCard`）、`MacroInfo.kt`（`commoditySleeveInfo()`）、后端 `macro_alert.py` 提醒邮件两处、2.6；另 `backtest_sim.verify_strict` 的 2022-03 利率自检改为按实际利率源（FRED 生效日 / 东财 FOMC 兜底 PUBLISH_DATE）分别校验（修复 FRED 不可达时兜底路径自检误报）。同步 2.6 / 2.6.1。 |
 | 2026-12-21 | 资产数据缺失「鱼身冻结」保护（P0 全做，P1 选 C＝**规则不变**：不做条件冻结、不设冻结超时；依据与模拟输出见 `docs/freeze-alert-verification.md`）：① 后端新增【鱼身冻结】警示 `frozen_warning`（`body=None` 且仍在鱼身时冻结首日即报，连续冻结不重复、恢复清零、再次冻结重新提醒；含失败源、维持值声明、8 信号总分与触发项、危机观察同步暂停说明、份数 ≥24/30 附《危机应急手册》第 1 步）；`kind="鱼身冻结"`、标签「鱼身冻结警示」、优先级在「危机观察」之后「数据异常」之前；未持有鱼身仍走连续 3 天「数据管道异常」。② 摘要 / 文案披露：`format_result_lines`、`periodic_report`、`build_email` 快照标注「资产数据暂缺·鱼身冻结（三要素未复核）」「冻结值」；`compute_region` 冻结建议文案；`update_source_health` 改为「按冻结规则维持缺失前判定（不会自动提示退出…）」。③ 新鲜度校验 `ASSET_STALE_DAYS=12`（末根日线过期按缺失，仅生产路径 `_fresh_trades` / `freshTrades`，不影响 `backtest_sim` 历史分段抓取）；沪深300 第三源东财 `1.000300`、标普500 第三源新浪美股 JSONP（`.inx`）。④ App `MacroRepository.kt` 同步三源 + 新鲜度；`MacroScreen.kt` 修复 `bodyConfirm==null` 且持有时误显示「满足总分 ≥ +2 且三要素 ≥ 2/3」——改为「鱼身 · 冻结（数据暂缺）」、冻结说明与「鱼身三要素：资产数据缺失，今日未复核」。同步 1.4 / 2.1 / 2.4 / 2.8 / 2.10 / 2.11 / 三。 |
+| 2026-12-21 | 采纳候选 A「联动放宽等确认」（依据 `docs/rule-variants-n2-linkage-pmi.md`，预登记 5 条验收标准唯一全部通过）：美国档位转好（联动 Δ 变大 → 中国份数上调）时等 3 天确认（确认当天生效），转差当日生效——只推迟加仓、从不推迟减仓；中国阶段 / 评分不变。后端 `macro_alert.py` 新增 `linkage_us_stage`，`apply_cross_positions(results, regions_state)` 传昨日状态（`main()` 与 `backtest_sim.simulate` 同）；App `MacroScore.kt` 新增 `LINKAGE_CONFIRM_DAYS` / `linkageUsStage`，新增 `MacroLinkageStore.kt`（SharedPreferences 本地按自然日推进美国档位确认），`MacroScreen.kt` 联动改用确认档位、待确认时附「美国新档位 X 确认中 n/3 天」。`export_reliability.py` 规则版本改为「V4-B + A」并重新导出 `macro_history.json`（2019-10-01 ~ 2026-12-21，2639 快照；全期 +60.05%、调仓 140、最大回撤 −10.76%，与 N2 回放的 A 变体一致）；重新导出时 FRED 端点 403，改用美联储官网 Open Market Operations 利率变动表重建同口径 DFEDTARU 日频序列完成回放（46 项时点自检，指纹逐项一致）。同步 2.5 / 2.8 / 2.9.1 / 2.11 / 三 与 N2 文档状态及落地节。 |

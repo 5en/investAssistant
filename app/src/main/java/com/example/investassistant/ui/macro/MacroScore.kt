@@ -278,3 +278,24 @@ fun crossDeltaFor(usStage: String?): Int = when (usStage) {
     "鱼尾风险区" -> CROSS_TAIL_CUT_PARTS
     else -> 0
 }
+
+/** 与后端 CONFIRM_DAYS 同步：候选阶段连续一致天数（2026-12-21 候选 A「联动放宽等确认」） */
+const val LINKAGE_CONFIRM_DAYS = 3
+
+/**
+ * 跨市场联动当日使用的美国档位（与后端 linkage_us_stage 同步，2026-12-21 候选 A「联动放宽等确认」）：
+ * - 美国档位转好（联动 Δ 变大 → 中国份数上调）时，连续 3 天确认前仍用已确认档位；
+ *   若今日是候选连续第 3 天（今日推进后即确认），确认当天起用最新档位；
+ * - 美国档位转差（Δ 变小或不变）当日即用最新档位——只推迟加仓、从不推迟减仓。
+ */
+fun linkageUsStage(
+    usLatest: String,
+    confirmed: String,
+    candidate: String?,
+    candidateCount: Int
+): String {
+    if (usLatest == confirmed) return usLatest
+    if (crossDeltaFor(usLatest) <= crossDeltaFor(confirmed)) return usLatest
+    if (candidate == usLatest && candidateCount + 1 >= LINKAGE_CONFIRM_DAYS) return usLatest
+    return confirmed
+}

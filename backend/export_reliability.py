@@ -3,7 +3,7 @@
 """
 历史统计导出（App「历史统计 · 系统可靠性」页面数据源）。
 
-用现行生产规则（V4-B 鱼身持有迟滞）对 2019-10 起的历史数据做一次「时点严格」连续重演，
+用现行生产规则（V4-B 鱼身持有迟滞 + A 联动放宽等确认）对 2019-10 起的历史数据做一次「时点严格」连续重演，
 导出逐日净值、分窗口 / 年度 / 全期指标、调仓事件明细、可靠性统计，
 写入 app/src/main/assets/macro_history.json（打包进 APK，离线可看）。
 
@@ -321,7 +321,8 @@ def build_index_payload(cfg: tuple, recs: list[dict], email_kinds: dict[str, lis
 
 
 def build_data(end: date) -> dict:
-    # 生产规则（V4-B 鱼身持有迟滞）显式锁定，避免受历史变体开关影响
+    # 生产规则（V4-B 鱼身持有迟滞；A 联动放宽等确认内置于 apply_cross_positions）显式锁定，
+    # 避免受历史变体开关影响
     m.BODY_HOLD_MIN_SCORE = 2
     m.US_LINKAGE_HALF = False
     m.VOLUME_RELAX = True
@@ -369,7 +370,7 @@ def build_data(end: date) -> dict:
 
     return {
         "generatedAt": datetime.now(m.TZ).strftime("%Y-%m-%d %H:%M"),
-        "ruleVersion": "V4-B（鱼身持有迟滞：三要素3/3 或 总分≥+2且三要素≥2/3）",
+        "ruleVersion": "V4-B + A（鱼身持有迟滞 + 联动放宽等确认：美国档位转好等 3 天确认）",
         "start": recs[0]["d"],
         "end": recs[-1]["d"],
         "days": n,

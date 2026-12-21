@@ -581,7 +581,7 @@ def simulate(start: date, end: date) -> tuple[list[dict], dict]:
             if result is None:
                 continue
             results[key] = result
-        m.apply_cross_positions(results)
+        m.apply_cross_positions(results, regions_state)
         results["commodities"] = m.compute_commodities(series)
         for key, label in m.REGIONS:
             result = results.get(key)
