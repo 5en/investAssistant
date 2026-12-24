@@ -43,7 +43,7 @@
       "frozen_since": null
     }
   },
-  "updated_at": "2026-12-24T03:18:32+08:00",
+  "updated_at": "2026-12-24T11:42:06+08:00",
   "source_health": {
     "last_date": "2026-12-24",
     "streak": 0,
@@ -52,6 +52,6 @@
   },
   "last_weekly_report": "2026-12-07",
   "crisis_watch": {
-    "last_checked_date": "2026-12-23"
+    "last_checked_date": "2026-12-24"
   }
 }
